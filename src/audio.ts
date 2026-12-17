@@ -50,6 +50,8 @@ export interface AudioCaptureDiagnostics {
   source: string;
   trackLabel: string;
   trackChannels: number | null;
+  trackChannelRange?: string | null;
+  channelCountRequest?: string;
   trackSampleRate: number | null;
   trackSampleSize: number | null;
   contextState?: AudioContextState;
@@ -195,6 +197,11 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
       source: "Chrome getUserMedia",
       trackLabel: this.audioTrack.label || "unlabeled input",
       trackChannels: settings.channelCount ?? null,
+      trackChannelRange: (() => {
+        const range = this.audioTrack.getCapabilities?.().channelCount;
+        return range ? `${range.min}-${range.max}` : null;
+      })(),
+      channelCountRequest: this.channelCountRequest,
       trackSampleRate: settings.sampleRate ?? null,
       trackSampleSize: settings.sampleSize ?? null,
       contextState: this.context.state,
@@ -209,6 +216,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
     inputChannels: number,
     analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>,
     soundEnhancer: SoundEnhancerNodes,
+    private readonly channelCountRequest: string,
   ) {
     this.stream = stream;
     this.context = context;
@@ -224,16 +232,28 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
       throw new Error("This browser does not provide microphone or USB audio input access.");
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-        channelCount: { ideal: 8 },
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-      video: false,
-    });
+    const audioConstraints: MediaTrackConstraints = {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+    let stream: MediaStream;
+    let channelCountRequest: string;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { ...audioConstraints, channelCount: { exact: 8 } },
+        video: false,
+      });
+      channelCountRequest = "exact 8";
+    } catch (error) {
+      if (!isChannelCountConstraintError(error)) throw error;
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { ...audioConstraints, channelCount: { ideal: 8 } },
+        video: false,
+      });
+      channelCountRequest = "ideal 8 fallback";
+    }
 
     let context: AudioContext | null = null;
     try {
@@ -291,6 +311,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
         inputChannels,
         analysers,
         { lowShelf, highShelf, compressor, shaper, output: enhancerOutput },
+        channelCountRequest,
       );
     } catch (error) {
       for (const track of stream.getTracks()) track.stop();
@@ -351,6 +372,11 @@ const WASAPI_FAILURE_LIMIT = 20;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isChannelCountConstraintError(error: unknown): boolean {
+  if (!isRecord(error) || error.name !== "OverconstrainedError") return false;
+  return error.constraint === undefined || error.constraint === "channelCount";
 }
 
 function readFiniteNumber(record: Record<string, unknown>, key: string): number {

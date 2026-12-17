@@ -4,6 +4,7 @@ import {
   createAudioDrivenCCValues,
   FREQUENCY_LAYER_RANGES,
   getFrequencyLayerLevels,
+  isChannelCountConstraintError,
   measureAudioChannel,
   parseWasapiBridgeSnapshot,
   SPECTRUM_BAND_COUNT,
@@ -20,6 +21,15 @@ describe("createSaturationCurve", () => {
       expect(Array.from(curve).every(Number.isFinite)).toBe(true);
       expect(Array.from(curve).every((value, index) => index === 0 || value >= curve[index - 1])).toBe(true);
     }
+  });
+});
+
+describe("isChannelCountConstraintError", () => {
+  it("only falls back from an exact channel request when channelCount is unsupported", () => {
+    expect(isChannelCountConstraintError({ name: "OverconstrainedError", constraint: "channelCount" })).toBe(true);
+    expect(isChannelCountConstraintError({ name: "OverconstrainedError" })).toBe(true);
+    expect(isChannelCountConstraintError({ name: "OverconstrainedError", constraint: "deviceId" })).toBe(false);
+    expect(isChannelCountConstraintError({ name: "NotAllowedError" })).toBe(false);
   });
 });
 

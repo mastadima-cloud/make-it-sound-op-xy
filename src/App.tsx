@@ -105,6 +105,8 @@ function formatAudioDiagnostics(info: AudioCaptureDiagnostics): string {
     `source=${info.source}`,
     `track="${info.trackLabel}"`,
     `channels=${info.trackChannels ?? "unknown"}`,
+    `channelRange=${info.trackChannelRange ?? "unknown"}`,
+    `channelRequest=${info.channelCountRequest ?? "n/a"}`,
     `sampleRate=${info.trackSampleRate ?? "unknown"}`,
     `sampleSize=${info.trackSampleSize ?? "unknown"}`,
   ];
@@ -395,7 +397,7 @@ function App() {
         addDiagnostic("Microphone permission state is not available from the Permissions API.");
       }
       addDiagnostic(
-        `Chrome audio capture requested: input=${selectedInput?.label || "system default"}; microphonePermission=${permission}; requestedChannels=8 (ideal); echoCancellation=false; noiseSuppression=false; autoGainControl=false`,
+        `Chrome audio capture requested: input=${selectedInput?.label || "system default"}; microphonePermission=${permission}; requestedChannels=8 (exact, ideal fallback); echoCancellation=false; noiseSuppression=false; autoGainControl=false`,
       );
     } else {
       addDiagnostic("Windows WASAPI bridge requested on http://127.0.0.1:47831.");
@@ -475,7 +477,7 @@ function App() {
       setSettingsMessage(
         snapshot.inputChannels >= 8
           ? `${source === "wasapi" ? "Windows WASAPI bridge" : "Audio input"} detected eight channels. Route OP-XY tracks to separate USB channels for per-track analysis.`
-          : `${snapshot.inputChannels} input channel(s) detected. On Windows, try the WASAPI bridge to access OP-XY's separate USB channels.`,
+          : `Only ${snapshot.inputChannels} input channel(s) are available. Confirm OP-XY System → USB is set to 8-channel output and refresh inputs.`,
       );
       if (source === "wasapi" && soundEnhancerPreset !== "off") {
         try {
