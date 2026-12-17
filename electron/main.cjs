@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const http = require("node:http");
 const path = require("node:path");
@@ -133,10 +133,6 @@ function configurePermissions() {
 
 ipcMain.handle("opxy:start-wasapi", startWasapiBridge);
 ipcMain.handle("opxy:stop-wasapi", stopWasapiBridge);
-ipcMain.handle("opxy:copy-text", (_event, text) => {
-  if (typeof text !== "string") throw new TypeError("Clipboard content must be text.");
-  clipboard.writeText(text);
-});
 
 app.whenReady().then(() => {
   configurePermissions();

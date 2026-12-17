@@ -125,7 +125,6 @@ function App() {
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [selectedAudioId, setSelectedAudioId] = useState("");
   const [audioDeviceMessage, setAudioDeviceMessage] = useState("Checking audio inputs…");
-  const [diagnosticLog, setDiagnosticLog] = useState<string[]>([]);
   const [audioMonitoring, setAudioMonitoring] = useState(false);
   const [audioCaptureSource, setAudioCaptureSource] = useState<"chrome" | "wasapi" | null>(null);
   const [audioSnapshot, setAudioSnapshot] = useState<AudioSnapshot>(emptyAudioSnapshot);
@@ -156,9 +155,7 @@ function App() {
   );
 
   function addDiagnostic(message: string) {
-    const entry = `${new Date().toISOString()} ${message}`;
     console.info("[OP-XY diagnostic]", message);
-    setDiagnosticLog((current) => [...current, entry].slice(-30));
   }
 
   async function refreshAudioInputs(showProgress = true): Promise<AudioInputDevice[]> {
@@ -433,6 +430,7 @@ function App() {
         setAudioMonitoring(false);
         setAudioCaptureSource(null);
         setAudioSnapshot(emptyAudioSnapshot());
+        audioAutoStartAttemptedRef.current = false;
         void closeSoundEnhancerMonitor().catch((error: unknown) => {
           addDiagnostic(`Could not close sound enhancer monitor after input disconnect: ${diagnosticError(error)}`);
         });
@@ -514,6 +512,7 @@ function App() {
       }
       setAudioMonitoring(false);
       setAudioCaptureSource(null);
+      audioAutoStartAttemptedRef.current = false;
       const detail = audioErrorText(error);
       addDiagnostic(`Audio capture failed: ${diagnosticError(error)}`);
       setAudioDeviceMessage(source === "wasapi"
@@ -535,6 +534,7 @@ function App() {
     setAudioMonitoring(false);
     setAudioCaptureSource(null);
     setAudioSnapshot(emptyAudioSnapshot());
+    audioAutoStartAttemptedRef.current = false;
     addDiagnostic("Audio monitoring stopped by user.");
     try {
       if (analyzer) await analyzer.close();
@@ -545,52 +545,6 @@ function App() {
       setSettingsMessage("USB audio analysis stopped.");
     } catch (error) {
       setSettingsMessage(`Could not stop audio input cleanly: ${errorText(error)}`);
-    }
-  }
-
-  async function copyDiagnostics() {
-    let permission = "unknown";
-    try {
-      permission = (await navigator.permissions.query({ name: "microphone" as PermissionName })).state;
-    } catch {
-      permission = "not reported";
-    }
-
-    const selectedInput = audioInputs.find((device) => device.deviceId === selectedAudioId);
-    const currentSnapshot = audioAnalyzerRef.current?.read() ?? audioSnapshot;
-    const currentLevels = currentSnapshot.channels
-      .map((channel, index) => `ch${index + 1}=${channel.rms.toFixed(5)}`)
-      .join(" ");
-    const report = [
-      `secureContext=${window.isSecureContext}`,
-      `WebAudio=${Boolean(window.AudioContext)}`,
-      `getUserMedia=${Boolean(navigator.mediaDevices?.getUserMedia)}`,
-      `microphonePermission=${permission}`,
-      `selectedInput=${selectedInput?.label || "system default"}`,
-      `audioMonitoring=${audioMonitoring}`,
-      `audioCaptureSource=${audioCaptureSource || "stopped"}`,
-      `soundEnhancerPreset=${soundEnhancerPreset}`,
-      `soundEnhancerMonitor=${Boolean(soundEnhancerAnalyzerRef.current)}`,
-      `spectrumResolution=${currentSnapshot.spectrumResolution || "unknown"}`,
-      `inputChannels=${currentSnapshot.inputChannels}`,
-      `channelRms=${currentLevels}`,
-      `audioStatus=${audioDeviceMessage}`,
-      `midiOutput=${output ? `${output.name || "unnamed"} (${output.state})` : "not connected"}`,
-      "",
-      ...diagnosticLog,
-    ].join("\n");
-
-    try {
-      if (window.opxyDesktop?.copyText) {
-        await window.opxyDesktop.copyText(report);
-      } else {
-        if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser context.");
-        await navigator.clipboard.writeText(report);
-      }
-      setSettingsMessage("Diagnostic report copied. Paste it into the chat.");
-    } catch (error) {
-      setSettingsMessage(`Could not copy diagnostics: ${errorText(error)} Select the log below and copy it manually.`);
-      addDiagnostic(`Copy diagnostics failed: ${diagnosticError(error)}`);
     }
   }
 
@@ -761,9 +715,9 @@ function App() {
                 <h2>Listen to the OP-XY</h2>
               </div>
               <p className="settings-help">
-                Set OP-XY System → USB to configurable 8-channel audio and route each synth track to its own USB channel.
-                Select its audio input and start audio analysis. The Windows desktop app starts its bundled WASAPI
-                helper automatically; in a browser, run opxy-wasapi-bridge.ps1 manually if only stereo is exposed.
+                Set OP-XY System → USB to configurable 8-channel audio and route tracks individually. Choose the OP-XY
+                input; monitoring starts with Make it sound. Windows desktop uses its bundled bridge. For 8-channel
+                capture in a Windows browser, run opxy-wasapi-bridge.ps1 and use the 8-channel button.
               </p>
               <div className="settings-device-row">
                 <label className="settings-field">
@@ -793,37 +747,27 @@ function App() {
                   >
                     {audioDevicesBusy ? "SCANNING…" : "REFRESH INPUTS"}
                   </button>
-                  <button
-                    type="button"
-                    className={`settings-action ${audioMonitoring && audioCaptureSource === "chrome" ? "is-active" : ""}`}
-                    disabled={audioBusy}
-                    onClick={() => {
-                      void (audioMonitoring && audioCaptureSource === "chrome"
-                        ? stopAudioMonitor()
-                        : startAudioMonitor("chrome"));
-                    }}
-                  >
-                    {audioBusy ? "WAIT…" : audioMonitoring && audioCaptureSource === "chrome" ? "STOP AUDIO TEST" : "START AUDIO TEST"}
-                  </button>
+                  {audioMonitoring && (
+                    <button
+                      type="button"
+                      className="settings-action is-active"
+                      disabled={audioBusy}
+                      onClick={() => { void stopAudioMonitor(); }}
+                    >
+                      STOP MONITORING
+                    </button>
+                  )}
                 </div>
               </div>
-              {windowsAudioBridgeAvailable && (
+              {windowsAudioBridgeAvailable && window.opxyDesktop?.platform !== "win32" && !audioMonitoring && (
                 <div className="settings-actions-group">
                   <button
                     type="button"
-                    className={`settings-action ${audioMonitoring && audioCaptureSource === "wasapi" ? "is-active" : ""}`}
+                    className="settings-action"
                     disabled={audioBusy}
-                    onClick={() => {
-                      void (audioMonitoring && audioCaptureSource === "wasapi"
-                        ? stopAudioMonitor()
-                        : startAudioMonitor("wasapi"));
-                    }}
+                    onClick={() => { void startAudioMonitor("wasapi"); }}
                   >
-                    {audioBusy && audioCaptureSource === "wasapi"
-                      ? "WAIT…"
-                      : audioMonitoring && audioCaptureSource === "wasapi"
-                        ? "STOP WINDOWS TEST"
-                        : "USE WINDOWS 8-CHANNEL CAPTURE"}
+                    {audioBusy && audioCaptureSource === "wasapi" ? "WAIT…" : "START 8-CHANNEL MONITOR"}
                   </button>
                 </div>
               )}
@@ -831,50 +775,8 @@ function App() {
               <div className={`audio-channel-status ${audioSnapshot.inputChannels >= 8 && maxLevel > 0.001 ? "channels-ready" : ""}`}>
                 {audioMonitoring
                   ? `${audioSnapshot.inputChannels} input channel(s) · ${audioSnapshot.inputChannels >= 8 ? "8-channel input" : "8 required"} · ${maxLevel > 0.001 ? "signal detected" : "no signal detected — check OP-XY routing/volume"}`
-                  : "No active audio stream. Start the audio test to capture the synth."}
+                  : "Audio starts when you press Make it sound."}
               </div>
-              <p className="frequency-key">
-                {audioSnapshot.spectrumResolution === "3-band"
-                  ? "Older WASAPI bridge format detected: the five visual layers are approximated from low / mid / high bands."
-                  : "Per channel: spectral centroid, RMS level, and low / mid / high energy."}
-              </p>
-              <div className="audio-readouts">
-                {TRACKS.map((track, index) => {
-                  const feature = audioSnapshot.channels[index];
-                  const available = index < audioSnapshot.inputChannels;
-                  return (
-                    <div className="audio-readout" key={track.id}>
-                      <span className="audio-readout-id">{String(track.id).padStart(2, "0")}</span>
-                      <span className="audio-readout-name">{track.name}</span>
-                      <span className="audio-readout-value">
-                        {available && feature.centroidHz > 0 ? `${(feature.centroidHz / 1000).toFixed(1)} kHz` : "—"}
-                      </span>
-                      <span
-                        className="audio-band-bars"
-                        aria-label={`Low ${Math.round(feature.low * 100)}%, mid ${Math.round(feature.mid * 100)}%, high ${Math.round(feature.high * 100)}%`}
-                        title={`Low ${Math.round(feature.low * 100)}% · Mid ${Math.round(feature.mid * 100)}% · High ${Math.round(feature.high * 100)}%`}
-                      >
-                        <i className="low-band" style={{ height: `${Math.max(1, feature.low * 18)}px` }} />
-                        <i className="mid-band" style={{ height: `${Math.max(1, feature.mid * 18)}px` }} />
-                        <i className="high-band" style={{ height: `${Math.max(1, feature.high * 18)}px` }} />
-                      </span>
-                      <span className="audio-meter">
-                        <i style={{ width: `${available ? Math.min(100, feature.rms * 500) : 0}%` }} />
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <details className="diagnostic-panel">
-                <summary>Device diagnostics · {diagnosticLog.length} events</summary>
-                <div className="diagnostic-content">
-                  <p>Local-only log: device list, permissions, capture results, channel count, signal levels, and MIDI status.</p>
-                  <button type="button" className="settings-action" onClick={() => { void copyDiagnostics(); }}>
-                    COPY DIAGNOSTICS
-                  </button>
-                  <pre>{diagnosticLog.join("\n") || "No diagnostic events yet."}</pre>
-                </div>
-              </details>
             </section>
 
             <section className="settings-section">
