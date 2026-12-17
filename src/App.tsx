@@ -134,6 +134,7 @@ function App() {
   const holdTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
+  const audioAutoStartAttemptedRef = useRef(false);
 
   const output = useMemo(
     () => outputs.find((candidate) => candidate.id === selectedOutputId && candidate.state === "connected") ?? null,
@@ -383,6 +384,7 @@ function App() {
         ? `Could not connect to Windows WASAPI bridge: ${detail}`
         : `Could not open the selected input: ${detail}`);
       setSettingsMessage(`Could not start audio analysis: ${detail}`);
+      flashFeedback("AUDIO ERROR");
     } finally {
       setAudioBusy(false);
     }
@@ -472,6 +474,13 @@ function App() {
   }
 
   function makeItSound() {
+    if (!audioAnalyzerRef.current && !audioBusy && !audioAutoStartAttemptedRef.current) {
+      audioAutoStartAttemptedRef.current = true;
+      const source = window.opxyDesktop?.platform === "win32" ? "wasapi" : "chrome";
+      addDiagnostic(`Starting ${source} audio analysis from the Make it sound button.`);
+      void startAudioMonitor(source);
+    }
+
     if (!output) {
       flashFeedback("MIDI IN SETUP");
       setSettingsMessage("Connect and select the OP-XY MIDI output before making sound.");
@@ -547,7 +556,7 @@ function App() {
               />
             ))}
           </span>
-          <span className="sound-hint">TAP · HOLD FOR SETTINGS</span>
+          <span className="sound-hint">TAP START · HOLD SETTINGS</span>
         </span>
       </button>
 

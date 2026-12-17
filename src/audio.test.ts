@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   createAudioDrivenCCValues,
+  FREQUENCY_LAYER_RANGES,
+  getFrequencyLayerLevels,
   measureAudioChannel,
   parseWasapiBridgeSnapshot,
   SPECTRUM_BAND_COUNT,
@@ -20,27 +22,6 @@ describe("measureAudioChannel", () => {
     });
   });
 
-  describe("createAudioDrivenCCValues", () => {
-    it("randomizes each track parameter while using the matching channel spectrum", () => {
-      const channels = Array.from({ length: 8 }, (_, index) => ({
-        rms: 0.05 + index * 0.01,
-        centroidHz: 200 + index * 900,
-        low: index === 0 ? 0.9 : 0.1,
-        mid: 0.3,
-        high: index === 7 ? 0.9 : 0.1,
-        spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
-      }));
-
-      const lowRandom = createAudioDrivenCCValues(channels, () => 0.1);
-      const highRandom = createAudioDrivenCCValues(channels, () => 0.9);
-
-      expect(lowRandom).toHaveLength(8);
-      expect(lowRandom[0]).not.toBe(lowRandom[7]);
-      expect(lowRandom).not.toEqual(highRandom);
-      expect(lowRandom.every((value) => value >= 0 && value <= 127)).toBe(true);
-    });
-  });
-
   it("uses each channel's spectrum to compute its centroid and band balance", () => {
     const spectrum = new Uint8Array(8);
     spectrum[1] = 10;
@@ -56,8 +37,71 @@ describe("measureAudioChannel", () => {
     expect(feature.spectrum.reduce((sum, magnitude) => sum + magnitude, 0)).toBeCloseTo(1);
     expect(feature.spectrum[22]).toBeGreaterThan(0);
   });
+});
 
-  it("accepts exactly eight finite Windows bridge channel measurements", () => {
+describe("getFrequencyLayerLevels", () => {
+  it("maps audio energy to exactly one of five independent frequency layers", () => {
+    for (let layerIndex = 0; layerIndex < FREQUENCY_LAYER_RANGES.length; layerIndex += 1) {
+      const spectrum = Array(SPECTRUM_BAND_COUNT).fill(0);
+      spectrum[FREQUENCY_LAYER_RANGES[layerIndex].start] = 1;
+      const levels = getFrequencyLayerLevels({
+        inputChannels: 1,
+        channels: [{
+          rms: 0.1,
+          centroidHz: 1_000,
+          low: 0.3,
+          mid: 0.4,
+          high: 0.3,
+          spectrum,
+        }],
+      });
+
+      expect(levels).toHaveLength(5);
+      expect(levels[layerIndex]).toBe(1);
+      expect(levels.filter((_, index) => index !== layerIndex).every((level) => level === 0)).toBe(true);
+    }
+  });
+
+  it("does not invent frequency energy without an active audio signal", () => {
+    const levels = getFrequencyLayerLevels({
+      inputChannels: 1,
+      channels: [{
+        rms: 0,
+        centroidHz: 0,
+        low: 0,
+        mid: 0,
+        high: 0,
+        spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
+      }],
+    });
+
+    expect(levels).toEqual([0, 0, 0, 0, 0]);
+  });
+});
+
+describe("createAudioDrivenCCValues", () => {
+  it("randomizes each track parameter while using the matching channel spectrum", () => {
+    const channels = Array.from({ length: 8 }, (_, index) => ({
+      rms: 0.05 + index * 0.01,
+      centroidHz: 200 + index * 900,
+      low: index === 0 ? 0.9 : 0.1,
+      mid: 0.3,
+      high: index === 7 ? 0.9 : 0.1,
+      spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
+    }));
+
+    const lowRandom = createAudioDrivenCCValues(channels, () => 0.1);
+    const highRandom = createAudioDrivenCCValues(channels, () => 0.9);
+
+    expect(lowRandom).toHaveLength(8);
+    expect(lowRandom[0]).not.toBe(lowRandom[7]);
+    expect(lowRandom).not.toEqual(highRandom);
+    expect(lowRandom.every((value) => value >= 0 && value <= 127)).toBe(true);
+  });
+});
+
+describe("parseWasapiBridgeSnapshot", () => {
+  it("accepts exactly eight finite channel measurements with spectrum bands", () => {
     const snapshot = parseWasapiBridgeSnapshot({
       inputChannels: 8,
       channels: Array.from({ length: 8 }, (_, index) => ({

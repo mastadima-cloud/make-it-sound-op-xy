@@ -8,10 +8,34 @@ export interface AudioChannelFeature {
 }
 
 export const SPECTRUM_BAND_COUNT = 24;
+export const FREQUENCY_LAYER_RANGES = [
+  { start: 0, end: 5 },
+  { start: 5, end: 10 },
+  { start: 10, end: 15 },
+  { start: 15, end: 20 },
+  { start: 20, end: 24 },
+] as const;
 
 export interface AudioSnapshot {
   inputChannels: number;
   channels: AudioChannelFeature[];
+}
+
+export function getFrequencyLayerLevels(snapshot: AudioSnapshot): number[] {
+  const activeChannels = snapshot.channels
+    .slice(0, snapshot.inputChannels)
+    .filter((channel) => channel.rms > 0.00005);
+
+  return FREQUENCY_LAYER_RANGES.map(({ start, end }) => {
+    if (activeChannels.length === 0) return 0;
+    const level = activeChannels.reduce((total, channel) => {
+      const bandEnergy = channel.spectrum
+        .slice(start, end)
+        .reduce((sum, magnitude) => sum + magnitude, 0) / (end - start);
+      return total + Math.sqrt(channel.rms * bandEnergy);
+    }, 0) / activeChannels.length;
+    return Math.min(1, level * 8);
+  });
 }
 
 export interface AudioInputDevice {

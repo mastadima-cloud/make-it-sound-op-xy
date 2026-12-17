@@ -1,5 +1,13 @@
 import { useEffect, useRef } from "react";
-import type { AudioSnapshot } from "./audio";
+import { getFrequencyLayerLevels, type AudioSnapshot } from "./audio";
+
+const LAYERS = [
+  { color: "215,244,90", baseline: 0.84, speed: 0.28 },
+  { color: "105,223,174", baseline: 0.67, speed: 0.43 },
+  { color: "93,220,211", baseline: 0.5, speed: 0.62 },
+  { color: "115,154,255", baseline: 0.33, speed: 0.86 },
+  { color: "199,132,255", baseline: 0.16, speed: 1.12 },
+];
 
 interface FrequencyVisualizerProps {
   snapshot: AudioSnapshot;
@@ -22,8 +30,8 @@ export default function FrequencyVisualizer({ snapshot }: FrequencyVisualizerPro
     let height = 0;
     let frame = 0;
     let previousTime = 0;
-    let levels = new Float32Array(0);
-    let peaks = new Float32Array(0);
+    const levels = new Float32Array(LAYERS.length);
+    const peaks = new Float32Array(LAYERS.length);
 
     const resize = () => {
       const bounds = canvas.getBoundingClientRect();
@@ -33,30 +41,6 @@ export default function FrequencyVisualizer({ snapshot }: FrequencyVisualizerPro
       canvas.width = Math.round(width * pixelRatio);
       canvas.height = Math.round(height * pixelRatio);
       context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-
-      const barCount = Math.max(36, Math.min(96, Math.floor(width / 18)));
-      levels = new Float32Array(barCount);
-      peaks = new Float32Array(barCount);
-    };
-
-    const sampleSpectrum = (position: number, channels: AudioSnapshot["channels"]) => {
-      const lowIndex = Math.floor(position);
-      const highIndex = Math.min(23, lowIndex + 1);
-      const fraction = position - lowIndex;
-      let total = 0;
-      let activeChannels = 0;
-
-      for (let channelIndex = 0; channelIndex < snapshotRef.current.inputChannels; channelIndex += 1) {
-        const channel = channels[channelIndex];
-        if (!channel || channel.rms < 0.001) continue;
-        const low = channel.spectrum[lowIndex] ?? 0;
-        const high = channel.spectrum[highIndex] ?? low;
-        const magnitude = low + (high - low) * fraction;
-        total += Math.sqrt(channel.rms * magnitude);
-        activeChannels += 1;
-      }
-
-      return activeChannels > 0 ? Math.min(1, (total / activeChannels) * 10) : 0;
     };
 
     const draw = (time: number) => {
@@ -64,49 +48,69 @@ export default function FrequencyVisualizer({ snapshot }: FrequencyVisualizerPro
       previousTime = time;
       context.clearRect(0, 0, width, height);
 
-      const channels = snapshotRef.current.channels;
-      const activeChannels = channels
-        .slice(0, snapshotRef.current.inputChannels)
-        .filter((channel) => channel.rms >= 0.001).length;
-      const barCount = levels.length;
-      const centerY = height * 0.54;
-      const barWidth = width / barCount;
-      const strokeWidth = Math.max(2, barWidth * 0.48);
-      const gradient = context.createLinearGradient(0, 0, width, 0);
-      gradient.addColorStop(0, "#d7f45a");
-      gradient.addColorStop(0.38, "#63ddd0");
-      gradient.addColorStop(0.7, "#7596ff");
-      gradient.addColorStop(1, "#d395ff");
+      const snapshot = snapshotRef.current;
+      const channels = snapshot.channels.slice(0, snapshot.inputChannels);
+      const channelLayers = channels.map((channel) => (
+        getFrequencyLayerLevels({ inputChannels: 1, channels: [channel] })
+      ));
+      const measuredLayers = getFrequencyLayerLevels(snapshot);
+      const pointCount = Math.max(100, Math.min(240, Math.floor(width / 5)));
 
       context.globalCompositeOperation = "lighter";
       context.lineCap = "round";
-      context.strokeStyle = gradient;
-      context.shadowBlur = 12;
-      context.shadowColor = "rgba(133, 211, 199, 0.35)";
-      context.lineWidth = strokeWidth;
+      context.lineJoin = "round";
 
-      for (let index = 0; index < barCount; index += 1) {
-        const position = (index / Math.max(1, barCount - 1)) * 23;
-        const measured = sampleSpectrum(position, channels);
-        const idleMotion = 0.14 + (Math.sin(time * 0.0007 + index * 0.31) + 1) * 0.25;
-        const target = activeChannels > 0 ? measured : idleMotion;
-        const easing = target > levels[index] ? 0.42 : 0.12;
-        levels[index] += (target - levels[index]) * easing;
-        peaks[index] = Math.max(levels[index], peaks[index] - delta * 0.24);
+      for (let layerIndex = 0; layerIndex < LAYERS.length; layerIndex += 1) {
+        const layer = LAYERS[layerIndex];
+        const target = measuredLayers[layerIndex];
+        const attack = 1 - Math.exp(-delta * 15);
+        const release = 1 - Math.exp(-delta * 4);
+        levels[layerIndex] += (target - levels[layerIndex]) * (target > levels[layerIndex] ? attack : release);
+        peaks[layerIndex] = Math.max(levels[layerIndex], peaks[layerIndex] - delta * 0.3);
+        if (levels[layerIndex] < 0.004) continue;
 
-        const amplitude = height * (0.04 + levels[index] * 0.64);
-        const x = (index + 0.5) * barWidth;
-        context.beginPath();
-        context.moveTo(x, centerY - amplitude);
-        context.lineTo(x, centerY + amplitude);
+        const baseline = height * layer.baseline;
+        const energy = levels[layerIndex];
+        const amplitude = height * (0.008 + energy * 0.18);
+        const phase = time * 0.001 * layer.speed;
+        const color = `rgba(${layer.color},`;
+        const makeWave = (offset: number, strength: number) => {
+          context.beginPath();
+          for (let point = 0; point <= pointCount; point += 1) {
+            const position = point / pointCount;
+            const channelIndex = Math.min(
+              channels.length - 1,
+              Math.floor(position * channels.length),
+            );
+            const localEnergy = channelLayers[channelIndex]?.[layerIndex] ?? energy;
+            const localAmplitude = amplitude * (0.32 + localEnergy * 0.68) * strength;
+            const wave = (
+              Math.sin(position * Math.PI * 2 * (1.4 + layerIndex * 0.55) + phase + offset) * 0.68
+              + Math.sin(position * Math.PI * 2 * (3.1 + layerIndex * 0.75) - phase * 1.3 + offset) * 0.32
+            );
+            const y = baseline + wave * localAmplitude;
+            const x = position * width;
+            if (point === 0) context.moveTo(x, y);
+            else context.lineTo(x, y);
+          }
+        };
+
+        makeWave(0, 1);
+        context.strokeStyle = `${color}${Math.min(0.82, 0.2 + energy * 0.8)})`;
+        context.lineWidth = 1.5 + energy * 5;
+        context.shadowBlur = 12 + energy * 26;
+        context.shadowColor = `${color}${Math.min(0.7, 0.2 + energy * 0.6)})`;
         context.stroke();
 
-        const peakY = centerY - height * (0.04 + peaks[index] * 0.64);
-        context.globalAlpha = 0.28;
-        context.fillStyle = gradient;
-        context.fillRect(x - strokeWidth / 2, peakY - 1, strokeWidth, 2);
-        context.fillRect(x - strokeWidth / 2, centerY * 2 - peakY - 1, strokeWidth, 2);
-        context.globalAlpha = 1;
+        makeWave(0.9, 0.58);
+        context.strokeStyle = `${color}${Math.min(0.4, 0.08 + energy * 0.35)})`;
+        context.lineWidth = 1 + energy * 2.4;
+        context.shadowBlur = 0;
+        context.stroke();
+
+        const peakY = baseline - height * peaks[layerIndex] * 0.18;
+        context.fillStyle = `${color}${Math.min(0.6, 0.16 + energy * 0.5)})`;
+        context.fillRect(width * 0.035, peakY, width * 0.018, 2);
       }
 
       context.globalCompositeOperation = "source-over";
