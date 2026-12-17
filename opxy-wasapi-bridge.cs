@@ -227,6 +227,7 @@ public sealed class OpxyWasapiBridge : IDisposable
     private sealed class WasapiCapture : IDisposable
     {
         private const int FftSize = 2048;
+        private const int SpectrumBandCount = 24;
         private readonly object snapshotLock = new object();
         private readonly ManualResetEvent ready = new ManualResetEvent(false);
         private readonly float[][] ring = new float[8][];
@@ -244,7 +245,11 @@ public sealed class OpxyWasapiBridge : IDisposable
 
         public WasapiCapture()
         {
-            for (int i = 0; i < ring.Length; i++) ring[i] = new float[FftSize];
+            for (int i = 0; i < ring.Length; i++)
+            {
+                ring[i] = new float[FftSize];
+                features[i] = new AudioChannelFeature { Spectrum = new double[SpectrumBandCount] };
+            }
         }
 
         public string Error { get { return error; } }
@@ -482,6 +487,10 @@ public sealed class OpxyWasapiBridge : IDisposable
             double low = 0;
             double mid = 0;
             double high = 0;
+            double[] spectrum = new double[SpectrumBandCount];
+            const double minFrequency = 40;
+            const double maxFrequency = 16000;
+            double logFrequencyRange = Math.Log(maxFrequency / minFrequency);
             for (int bin = 1; bin < FftSize / 2; bin++)
             {
                 double magnitude = Math.Sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin]);
@@ -491,15 +500,24 @@ public sealed class OpxyWasapiBridge : IDisposable
                 if (frequency < 250) low += magnitude;
                 else if (frequency < 2500) mid += magnitude;
                 else high += magnitude;
+                if (frequency >= minFrequency && frequency <= maxFrequency)
+                {
+                    int band = Math.Min(
+                        SpectrumBandCount - 1,
+                        (int)Math.Floor(Math.Log(frequency / minFrequency) / logFrequencyRange * SpectrumBandCount));
+                    spectrum[band] += magnitude;
+                }
             }
             double normalizer = total > 0 ? 1 / total : 0;
+            for (int band = 0; band < spectrum.Length; band++) spectrum[band] *= normalizer;
             return new AudioChannelFeature
             {
                 Rms = Math.Sqrt(squareSum / FftSize),
                 CentroidHz = total > 0 ? weighted / total : 0,
                 Low = low * normalizer,
                 Mid = mid * normalizer,
-                High = high * normalizer
+                High = high * normalizer,
+                Spectrum = spectrum
             };
         }
 
@@ -528,7 +546,15 @@ public sealed class OpxyWasapiBridge : IDisposable
                     .Append(",\"centroidHz\":").Append(Number(copy[i].CentroidHz))
                     .Append(",\"low\":").Append(Number(copy[i].Low))
                     .Append(",\"mid\":").Append(Number(copy[i].Mid))
-                    .Append(",\"high\":").Append(Number(copy[i].High)).Append('}');
+                    .Append(",\"high\":").Append(Number(copy[i].High))
+                    .Append(",\"spectrum\":[");
+                double[] spectrum = copy[i].Spectrum ?? new double[SpectrumBandCount];
+                for (int band = 0; band < spectrum.Length; band++)
+                {
+                    if (band > 0) json.Append(',');
+                    json.Append(Number(spectrum[band]));
+                }
+                json.Append("]}");
             }
             return json.Append("]}").ToString();
         }
@@ -564,5 +590,6 @@ public sealed class OpxyWasapiBridge : IDisposable
         public double Low;
         public double Mid;
         public double High;
+        public double[] Spectrum;
     }
 }

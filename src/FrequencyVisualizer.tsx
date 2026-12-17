@@ -1,40 +1,17 @@
 import { useEffect, useRef } from "react";
 import type { AudioSnapshot } from "./audio";
 
-type FrequencyBand = "low" | "mid" | "high";
-
-const BANDS: ReadonlyArray<{
-  name: FrequencyBand;
-  color: string;
-  speed: number;
-  thickness: number;
-}> = [
-  { name: "low", color: "215,244,90", speed: 0.12, thickness: 3.2 },
-  { name: "mid", color: "93,220,211", speed: 0.2, thickness: 2.2 },
-  { name: "high", color: "199,132,255", speed: 0.31, thickness: 1.4 },
-];
-
 interface FrequencyVisualizerProps {
   snapshot: AudioSnapshot;
-  pulse: number;
 }
 
-export default function FrequencyVisualizer({ snapshot, pulse }: FrequencyVisualizerProps) {
+export default function FrequencyVisualizer({ snapshot }: FrequencyVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const snapshotRef = useRef(snapshot);
-  const pulseTimeRef = useRef(Number.NEGATIVE_INFINITY);
-  const previousPulseRef = useRef(pulse);
 
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
-
-  useEffect(() => {
-    if (pulse !== previousPulseRef.current) {
-      pulseTimeRef.current = performance.now();
-      previousPulseRef.current = pulse;
-    }
-  }, [pulse]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -44,7 +21,9 @@ export default function FrequencyVisualizer({ snapshot, pulse }: FrequencyVisual
     let width = 0;
     let height = 0;
     let frame = 0;
-    const startTime = performance.now();
+    let previousTime = 0;
+    let levels = new Float32Array(0);
+    let peaks = new Float32Array(0);
 
     const resize = () => {
       const bounds = canvas.getBoundingClientRect();
@@ -54,69 +33,84 @@ export default function FrequencyVisualizer({ snapshot, pulse }: FrequencyVisual
       canvas.width = Math.round(width * pixelRatio);
       canvas.height = Math.round(height * pixelRatio);
       context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+      const barCount = Math.max(36, Math.min(96, Math.floor(width / 18)));
+      levels = new Float32Array(barCount);
+      peaks = new Float32Array(barCount);
+    };
+
+    const sampleSpectrum = (position: number, channels: AudioSnapshot["channels"]) => {
+      const lowIndex = Math.floor(position);
+      const highIndex = Math.min(23, lowIndex + 1);
+      const fraction = position - lowIndex;
+      let total = 0;
+      let activeChannels = 0;
+
+      for (let channelIndex = 0; channelIndex < snapshotRef.current.inputChannels; channelIndex += 1) {
+        const channel = channels[channelIndex];
+        if (!channel || channel.rms < 0.001) continue;
+        const low = channel.spectrum[lowIndex] ?? 0;
+        const high = channel.spectrum[highIndex] ?? low;
+        const magnitude = low + (high - low) * fraction;
+        total += Math.sqrt(channel.rms * magnitude);
+        activeChannels += 1;
+      }
+
+      return activeChannels > 0 ? Math.min(1, (total / activeChannels) * 10) : 0;
     };
 
     const draw = (time: number) => {
+      const delta = previousTime ? Math.min((time - previousTime) / 1000, 0.05) : 1 / 60;
+      previousTime = time;
       context.clearRect(0, 0, width, height);
-      const elapsed = (time - startTime) / 1000;
-      const channels = snapshotRef.current.channels.slice(0, snapshotRef.current.inputChannels);
-      const centerX = width / 2;
-      const centerY = height / 2;
-      const maxRadius = Math.hypot(width, height) * 0.76;
-      const pulseAge = (time - pulseTimeRef.current) / 1000;
-      const impulse = Math.max(0, 1 - pulseAge / 2.5);
-      const segments = 128;
 
-      for (let bandIndex = 0; bandIndex < BANDS.length; bandIndex += 1) {
-        const band = BANDS[bandIndex];
-        const weightedEnergy = channels.reduce(
-          (sum, channel) => sum + channel.rms * channel[band.name],
-          0,
-        ) / Math.max(1, channels.length);
-        const audioEnergy = Math.min(1, Math.sqrt(weightedEnergy) * 10);
-        const energy = Math.max(audioEnergy, impulse * (0.72 - bandIndex * 0.1));
-        if (energy < 0.01) continue;
+      const channels = snapshotRef.current.channels;
+      const activeChannels = channels
+        .slice(0, snapshotRef.current.inputChannels)
+        .filter((channel) => channel.rms >= 0.001).length;
+      const barCount = levels.length;
+      const centerY = height * 0.54;
+      const barWidth = width / barCount;
+      const strokeWidth = Math.max(2, barWidth * 0.48);
+      const gradient = context.createLinearGradient(0, 0, width, 0);
+      gradient.addColorStop(0, "#d7f45a");
+      gradient.addColorStop(0.38, "#63ddd0");
+      gradient.addColorStop(0.7, "#7596ff");
+      gradient.addColorStop(1, "#d395ff");
 
-        const glowRadius = maxRadius * (0.22 + ((elapsed * band.speed) % 0.72));
-        const glow = context.createRadialGradient(centerX, centerY, 20, centerX, centerY, glowRadius);
-        glow.addColorStop(0, `rgba(${band.color},${energy * 0.12})`);
-        glow.addColorStop(0.48, `rgba(${band.color},${energy * 0.045})`);
-        glow.addColorStop(1, `rgba(${band.color},0)`);
-        context.fillStyle = glow;
-        context.fillRect(0, 0, width, height);
+      context.globalCompositeOperation = "lighter";
+      context.lineCap = "round";
+      context.strokeStyle = gradient;
+      context.shadowBlur = 12;
+      context.shadowColor = "rgba(133, 211, 199, 0.35)";
+      context.lineWidth = strokeWidth;
 
-        for (let wave = 0; wave < 3; wave += 1) {
-          const phase = (elapsed * band.speed + wave / 3) % 1;
-          const radius = 24 + phase * maxRadius;
-          const opacity = energy * (1 - phase) * 0.78;
-          if (opacity < 0.012) continue;
+      for (let index = 0; index < barCount; index += 1) {
+        const position = (index / Math.max(1, barCount - 1)) * 23;
+        const measured = sampleSpectrum(position, channels);
+        const idleMotion = 0.14 + (Math.sin(time * 0.0007 + index * 0.31) + 1) * 0.25;
+        const target = activeChannels > 0 ? measured : idleMotion;
+        const easing = target > levels[index] ? 0.42 : 0.12;
+        levels[index] += (target - levels[index]) * easing;
+        peaks[index] = Math.max(levels[index], peaks[index] - delta * 0.24);
 
-          context.beginPath();
-          for (let segment = 0; segment <= segments; segment += 1) {
-            const angle = (segment / segments) * Math.PI * 2;
-            const channelIndex = Math.min(
-              channels.length - 1,
-              Math.floor((segment / segments) * channels.length),
-            );
-            const channel = channels[channelIndex];
-            const localEnergy = channel
-              ? Math.sqrt(channel.rms * channel[band.name])
-              : 0;
-            const waveShape = Math.sin(angle * 8 + elapsed * (1.4 + band.speed * 8));
-            const radiusOffset = waveShape * localEnergy * (18 + energy * 42);
-            const pointRadius = radius + radiusOffset;
-            const x = centerX + Math.cos(angle) * pointRadius;
-            const y = centerY + Math.sin(angle) * pointRadius;
-            if (segment === 0) context.moveTo(x, y);
-            else context.lineTo(x, y);
-          }
-          context.closePath();
-          context.strokeStyle = `rgba(${band.color},${opacity})`;
-          context.lineWidth = band.thickness + energy * 3.2;
-          context.stroke();
-        }
+        const amplitude = height * (0.04 + levels[index] * 0.64);
+        const x = (index + 0.5) * barWidth;
+        context.beginPath();
+        context.moveTo(x, centerY - amplitude);
+        context.lineTo(x, centerY + amplitude);
+        context.stroke();
+
+        const peakY = centerY - height * (0.04 + peaks[index] * 0.64);
+        context.globalAlpha = 0.28;
+        context.fillStyle = gradient;
+        context.fillRect(x - strokeWidth / 2, peakY - 1, strokeWidth, 2);
+        context.fillRect(x - strokeWidth / 2, centerY * 2 - peakY - 1, strokeWidth, 2);
+        context.globalAlpha = 1;
       }
 
+      context.globalCompositeOperation = "source-over";
+      context.shadowBlur = 0;
       frame = window.requestAnimationFrame(draw);
     };
 

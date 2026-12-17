@@ -9,6 +9,7 @@ import {
   type AudioCaptureDiagnostics,
   type AudioInputDevice,
   type AudioSnapshot,
+  SPECTRUM_BAND_COUNT,
 } from "./audio";
 import { MidiController, requestMidiAccess } from "./midi";
 import {
@@ -19,7 +20,14 @@ import {
 } from "./types";
 import FrequencyVisualizer from "./FrequencyVisualizer";
 
-const EMPTY_FEATURE: AudioChannelFeature = { rms: 0, centroidHz: 0, low: 0, mid: 0, high: 0 };
+const EMPTY_FEATURE: AudioChannelFeature = {
+  rms: 0,
+  centroidHz: 0,
+  low: 0,
+  mid: 0,
+  high: 0,
+  spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
+};
 
 function emptyAudioSnapshot(): AudioSnapshot {
   return { inputChannels: 0, channels: Array.from({ length: 8 }, () => ({ ...EMPTY_FEATURE })) };
@@ -42,8 +50,9 @@ function averageAudioFeature(channels: AudioChannelFeature[]): AudioChannelFeatu
       low: sum.low + channel.low,
       mid: sum.mid + channel.mid,
       high: sum.high + channel.high,
+      spectrum: sum.spectrum.map((magnitude, index) => magnitude + channel.spectrum[index]),
     }),
-    { ...EMPTY_FEATURE },
+    { ...EMPTY_FEATURE, spectrum: Array(SPECTRUM_BAND_COUNT).fill(0) },
   );
   return {
     rms: total.rms / channels.length,
@@ -51,6 +60,7 @@ function averageAudioFeature(channels: AudioChannelFeature[]): AudioChannelFeatu
     low: total.low / channels.length,
     mid: total.mid / channels.length,
     high: total.high / channels.length,
+    spectrum: total.spectrum.map((magnitude) => magnitude / channels.length),
   };
 }
 
@@ -117,7 +127,6 @@ function App() {
   const [audioDevicesBusy, setAudioDevicesBusy] = useState(false);
   const [eqEnabled, setEqEnabled] = useState(true);
   const [eqValue, setEqValue] = useState(64);
-  const [visualPulse, setVisualPulse] = useState(0);
   const [trackSettings, setTrackSettings] = useState<TrackSettingsMap>(DEFAULT_TRACK_SETTINGS);
 
   const midiControllerRef = useRef<MidiController | null>(null);
@@ -463,7 +472,6 @@ function App() {
   }
 
   function makeItSound() {
-    setVisualPulse((current) => current + 1);
     if (!output) {
       flashFeedback("MIDI IN SETUP");
       setSettingsMessage("Connect and select the OP-XY MIDI output before making sound.");
@@ -515,7 +523,7 @@ function App() {
 
   return (
     <main className={`one-button-shell ${audioMonitoring ? "is-listening" : ""} ${maxLevel > 0.015 ? "has-signal" : ""}`}>
-      <FrequencyVisualizer snapshot={audioSnapshot} pulse={visualPulse} />
+      <FrequencyVisualizer snapshot={audioSnapshot} />
       <button
         type="button"
         className={`sound-button ${feedback ? "is-active" : ""}`}
@@ -527,11 +535,6 @@ function App() {
         onContextMenu={(event) => event.preventDefault()}
         onClick={handleButtonClick}
       >
-        <span className="sound-button-wave wave-one" aria-hidden="true" />
-        <span className="sound-button-wave wave-two" aria-hidden="true" />
-        <span className="sound-button-wave wave-three" aria-hidden="true" />
-        <span className="sound-button-orbit orbit-outer" aria-hidden="true" />
-        <span className="sound-button-orbit orbit-inner" aria-hidden="true" />
         <span className="sound-button-core" aria-hidden="true" />
         <span className="sound-button-center">
           <span className="sound-symbol" aria-hidden="true">XY</span>

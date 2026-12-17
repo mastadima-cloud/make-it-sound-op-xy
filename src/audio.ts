@@ -4,7 +4,10 @@ export interface AudioChannelFeature {
   low: number;
   mid: number;
   high: number;
+  spectrum: number[];
 }
+
+export const SPECTRUM_BAND_COUNT = 24;
 
 export interface AudioSnapshot {
   inputChannels: number;
@@ -34,7 +37,14 @@ export interface AudioAnalyzer {
   close(): Promise<void>;
 }
 
-const EMPTY_FEATURE: AudioChannelFeature = { rms: 0, centroidHz: 0, low: 0, mid: 0, high: 0 };
+const EMPTY_FEATURE: AudioChannelFeature = {
+  rms: 0,
+  centroidHz: 0,
+  low: 0,
+  mid: 0,
+  high: 0,
+  spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
+};
 
 export function createAudioDrivenCCValues(
   channels: AudioChannelFeature[],
@@ -68,7 +78,11 @@ export function measureAudioChannel(
   let low = 0;
   let mid = 0;
   let high = 0;
+  const spectrumBands = Array(SPECTRUM_BAND_COUNT).fill(0) as number[];
   const binWidth = sampleRate / fftSize;
+  const minFrequency = 40;
+  const maxFrequency = 16_000;
+  const logFrequencyRange = Math.log(maxFrequency / minFrequency);
 
   for (let bin = 1; bin < spectrum.length; bin += 1) {
     const magnitude = spectrum[bin];
@@ -78,6 +92,14 @@ export function measureAudioChannel(
     if (frequency < 250) low += magnitude;
     else if (frequency < 2_500) mid += magnitude;
     else high += magnitude;
+
+    if (frequency >= minFrequency && frequency <= maxFrequency) {
+      const band = Math.min(
+        SPECTRUM_BAND_COUNT - 1,
+        Math.floor((Math.log(frequency / minFrequency) / logFrequencyRange) * SPECTRUM_BAND_COUNT),
+      );
+      spectrumBands[band] += magnitude;
+    }
   }
 
   const normalizer = total > 0 ? 1 / total : 0;
@@ -87,6 +109,7 @@ export function measureAudioChannel(
     low: low * normalizer,
     mid: mid * normalizer,
     high: high * normalizer,
+    spectrum: spectrumBands.map((magnitude) => magnitude * normalizer),
   };
 }
 
@@ -233,12 +256,22 @@ export function parseWasapiBridgeSnapshot(value: unknown): AudioSnapshot {
   const rawChannels: unknown[] = value.channels;
   const channels = rawChannels.map((entry) => {
     if (!isRecord(entry)) throw new Error("Windows audio bridge returned an invalid channel measurement.");
+    if (!Array.isArray(entry.spectrum) || entry.spectrum.length !== SPECTRUM_BAND_COUNT) {
+      throw new Error(`Windows audio bridge must provide ${SPECTRUM_BAND_COUNT} spectrum bands per channel.`);
+    }
+    const spectrum = entry.spectrum.map((band) => {
+      if (typeof band !== "number" || !Number.isFinite(band) || band < 0 || band > 1) {
+        throw new Error("Windows audio bridge returned an invalid spectrum band.");
+      }
+      return band;
+    });
     return {
       rms: readFiniteNumber(entry, "rms"),
       centroidHz: readFiniteNumber(entry, "centroidHz"),
       low: readFiniteNumber(entry, "low"),
       mid: readFiniteNumber(entry, "mid"),
       high: readFiniteNumber(entry, "high"),
+      spectrum,
     };
   });
 
