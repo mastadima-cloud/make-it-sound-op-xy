@@ -8,14 +8,14 @@
     "url": "https://github.com/mastadima-cloud/make-it-sound-op-xy.git"
   },
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run && node --test electron/permissions.node-test.cjs",
     "desktop": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --publish never --win nsis --x64",
     "dist:mac": "npm run build && electron-builder --publish never --mac dmg zip"
@@ -69,6 +69,9 @@
     },
     "mac": {
       "category": "public.app-category.music",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Make it sound captures audio from OP-XY USB input for visual analysis and optional audio monitoring."
+      },
       "target": [
         {
           "target": "dmg",

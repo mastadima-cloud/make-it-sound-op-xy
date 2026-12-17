@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const http = require("node:http");
 const path = require("node:path");
+const { canGrantPermissionCheck, canGrantPermissionRequest } = require("./permissions.cjs");
 
 const bridgePort = 47831;
 let mainWindow;
@@ -123,13 +124,10 @@ function createWindow() {
 
 function configurePermissions() {
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    const audioOnly = permission === "media" &&
-      details?.mediaTypes?.includes("audio") &&
-      !details?.mediaTypes?.includes("video");
-    callback(audioOnly || permission === "midi");
+    callback(canGrantPermissionRequest(permission, details));
   });
   session.defaultSession.setPermissionCheckHandler((_webContents, permission, _origin, details) => (
-    (permission === "media" && details?.mediaTypes?.includes("audio")) || permission === "midi"
+    canGrantPermissionCheck(permission, details)
   ));
 }
 

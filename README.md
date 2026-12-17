@@ -19,13 +19,13 @@ The desktop app runs locally and does not require Chrome. On Windows it bundles 
 
 Release builds are unsigned. Windows may show a SmartScreen warning; macOS may require confirming the app with Finder's **Open** command. Signed/notarized distribution requires platform signing credentials and is not configured in this repository.
 
-To publish a new release, push a version tag such as `v0.1.6`. GitHub Actions runs tests and builds the Windows installer plus macOS Intel and Apple Silicon DMG/ZIP files, then attaches them to a GitHub Release.
+To publish a new release, push a version tag such as `v0.1.7`. GitHub Actions runs tests and builds the Windows installer plus macOS Intel and Apple Silicon DMG/ZIP files, then attaches them to a GitHub Release.
 
 ## Connect an OP-XY
 
 1. Connect the OP-XY to the computer using a data-capable USB-C cable.
 2. Open the installed desktop app or the Vite localhost URL in desktop Chrome. Press and hold the app button; in settings, connect the OP-XY MIDI output.
-3. Configure OP-XY System → USB for 8-channel audio and route each instrument track to its own USB channel. Refresh audio inputs, select the OP-XY input, and allow audio. Chrome's audio permission is separate from MIDI permission.
+3. Configure OP-XY System → USB for 8-channel audio and route each instrument track to its own USB channel. Refresh audio inputs, select the OP-XY input, and allow audio. On macOS, grant microphone access to Make it sound in System Settings → Privacy & Security → Microphone. Chrome's audio permission is separate from MIDI permission.
 4. Confirm the settings show 8 input channels. If the device name was hidden before permission, refresh the input list after allowing audio. If no OP-XY input appears, check that the operating system lists it as an audio input; a MIDI connection alone does not provide audio capture.
 5. Tap **Make it sound** to randomize and send MIDI controller values. The app never sends notes and does not alter sequencer steps.
 
