@@ -1,0 +1,372 @@
+export interface AudioChannelFeature {
+  rms: number;
+  centroidHz: number;
+  low: number;
+  mid: number;
+  high: number;
+}
+
+export interface AudioSnapshot {
+  inputChannels: number;
+  channels: AudioChannelFeature[];
+}
+
+export interface AudioInputDevice {
+  deviceId: string;
+  label: string;
+}
+
+export interface AudioCaptureDiagnostics {
+  source: string;
+  trackLabel: string;
+  trackChannels: number | null;
+  trackSampleRate: number | null;
+  trackSampleSize: number | null;
+  contextState?: AudioContextState;
+  contextSampleRate?: number;
+}
+
+export interface AudioAnalyzer {
+  readonly deviceId: string;
+  readonly diagnostics: AudioCaptureDiagnostics;
+  onDisconnect: (() => void) | null;
+  read(): AudioSnapshot;
+  close(): Promise<void>;
+}
+
+const EMPTY_FEATURE: AudioChannelFeature = { rms: 0, centroidHz: 0, low: 0, mid: 0, high: 0 };
+
+export function createAudioDrivenCCValues(
+  channels: AudioChannelFeature[],
+  random: () => number = Math.random,
+): number[] {
+  return Array.from({ length: 8 }, (_, index) => {
+    const feature = channels[index] ?? EMPTY_FEATURE;
+    const spectralTilt = feature.high - feature.low;
+    const brightness = Math.max(0, Math.min(1, feature.centroidHz / 10_000));
+    const energy = Math.max(0, Math.min(1, feature.rms * 6));
+    const randomVariation = random() * 48 - 24;
+    return Math.round(Math.max(0, Math.min(
+      127,
+      64 + spectralTilt * 24 + (brightness - 0.4) * 36 + (energy - 0.15) * 24 + randomVariation,
+    )));
+  });
+}
+
+export function measureAudioChannel(
+  timeData: Float32Array,
+  spectrum: Uint8Array,
+  sampleRate: number,
+  fftSize: number,
+): AudioChannelFeature {
+  let squareSum = 0;
+  for (const sample of timeData) squareSum += sample * sample;
+  const rms = timeData.length > 0 ? Math.sqrt(squareSum / timeData.length) : 0;
+
+  let total = 0;
+  let weightedFrequency = 0;
+  let low = 0;
+  let mid = 0;
+  let high = 0;
+  const binWidth = sampleRate / fftSize;
+
+  for (let bin = 1; bin < spectrum.length; bin += 1) {
+    const magnitude = spectrum[bin];
+    const frequency = bin * binWidth;
+    total += magnitude;
+    weightedFrequency += magnitude * frequency;
+    if (frequency < 250) low += magnitude;
+    else if (frequency < 2_500) mid += magnitude;
+    else high += magnitude;
+  }
+
+  const normalizer = total > 0 ? 1 / total : 0;
+  return {
+    rms,
+    centroidHz: total > 0 ? weightedFrequency / total : 0,
+    low: low * normalizer,
+    mid: mid * normalizer,
+    high: high * normalizer,
+  };
+}
+
+export class USBAudioAnalyzer implements AudioAnalyzer {
+  private readonly stream: MediaStream;
+  private readonly context: AudioContext;
+  private readonly audioTrack: MediaStreamTrack;
+  private readonly inputChannels: number;
+  private readonly analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>;
+  private closed = false;
+  onDisconnect: (() => void) | null = null;
+  private readonly handleTrackEnded = () => this.onDisconnect?.();
+
+  get deviceId(): string {
+    return this.audioTrack.getSettings().deviceId ?? "";
+  }
+
+  get diagnostics(): AudioCaptureDiagnostics {
+    const settings = this.audioTrack.getSettings();
+    return {
+      source: "Chrome getUserMedia",
+      trackLabel: this.audioTrack.label || "unlabeled input",
+      trackChannels: settings.channelCount ?? null,
+      trackSampleRate: settings.sampleRate ?? null,
+      trackSampleSize: settings.sampleSize ?? null,
+      contextState: this.context.state,
+      contextSampleRate: this.context.sampleRate,
+    };
+  }
+
+  private constructor(
+    stream: MediaStream,
+    context: AudioContext,
+    audioTrack: MediaStreamTrack,
+    inputChannels: number,
+    analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>,
+  ) {
+    this.stream = stream;
+    this.context = context;
+    this.audioTrack = audioTrack;
+    this.inputChannels = inputChannels;
+    this.analysers = analysers;
+    audioTrack.addEventListener("ended", this.handleTrackEnded);
+  }
+
+  static async connect(deviceId?: string): Promise<USBAudioAnalyzer> {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("This browser does not provide microphone or USB audio input access.");
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        channelCount: { ideal: 8 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+      video: false,
+    });
+
+    let context: AudioContext | null = null;
+    try {
+      const audioTrack = stream.getAudioTracks()[0];
+      if (!audioTrack) throw new Error("The selected input did not provide an audio track.");
+      const inputChannels = audioTrack.getSettings().channelCount ?? 1;
+      const audioContext = new AudioContext();
+      context = audioContext;
+      await audioContext.resume();
+
+      const source = audioContext.createMediaStreamSource(stream);
+      const splitter = audioContext.createChannelSplitter(8);
+      source.connect(splitter);
+      const analysers = Array.from({ length: 8 }, (_, channel) => {
+        const node = audioContext.createAnalyser();
+        node.fftSize = 2_048;
+        node.smoothingTimeConstant = 0.65;
+        splitter.connect(node, channel);
+        return {
+          node,
+          timeData: new Float32Array(node.fftSize),
+          spectrum: new Uint8Array(node.frequencyBinCount),
+        };
+      });
+
+      return new USBAudioAnalyzer(stream, audioContext, audioTrack, inputChannels, analysers);
+    } catch (error) {
+      for (const track of stream.getTracks()) track.stop();
+      if (context && context.state !== "closed") await context.close();
+      throw error;
+    }
+  }
+
+  read(): AudioSnapshot {
+    const channels = this.analysers.map(({ node, timeData, spectrum }, index) => {
+      if (index >= this.inputChannels || this.closed) return EMPTY_FEATURE;
+      node.getFloatTimeDomainData(timeData);
+      node.getByteFrequencyData(spectrum);
+      return measureAudioChannel(timeData, spectrum, this.context.sampleRate, node.fftSize);
+    });
+
+    return { inputChannels: this.inputChannels, channels };
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.audioTrack.removeEventListener("ended", this.handleTrackEnded);
+    for (const track of this.stream.getTracks()) track.stop();
+    if (this.context.state !== "closed") await this.context.close();
+  }
+}
+
+interface WasapiBridgeStatus {
+  ready: true;
+  inputChannels: 8;
+  sampleRate: number;
+  sampleSize: number;
+  source: string;
+}
+
+const WASAPI_BRIDGE_URL = "http://127.0.0.1:47831";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readFiniteNumber(record: Record<string, unknown>, key: string): number {
+  const value = record[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`Windows audio bridge returned an invalid ${key} value.`);
+  }
+  return value;
+}
+
+export function parseWasapiBridgeSnapshot(value: unknown): AudioSnapshot {
+  if (isRecord(value) && typeof value.error === "string") {
+    throw new Error(`Windows audio bridge capture failed: ${value.error}`);
+  }
+  if (!isRecord(value) || value.inputChannels !== 8 || !Array.isArray(value.channels) || value.channels.length !== 8) {
+    throw new Error("Windows audio bridge must provide exactly 8 channel measurements.");
+  }
+
+  const rawChannels: unknown[] = value.channels;
+  const channels = rawChannels.map((entry) => {
+    if (!isRecord(entry)) throw new Error("Windows audio bridge returned an invalid channel measurement.");
+    return {
+      rms: readFiniteNumber(entry, "rms"),
+      centroidHz: readFiniteNumber(entry, "centroidHz"),
+      low: readFiniteNumber(entry, "low"),
+      mid: readFiniteNumber(entry, "mid"),
+      high: readFiniteNumber(entry, "high"),
+    };
+  });
+
+  return { inputChannels: 8, channels };
+}
+
+async function requestWasapiBridgeStatus(): Promise<WasapiBridgeStatus> {
+  let response: Response;
+  try {
+    response = await fetch(`${WASAPI_BRIDGE_URL}/status`, { cache: "no-store" });
+  } catch {
+    throw new Error("Windows WASAPI bridge is not running. Start opxy-wasapi-bridge.ps1, then retry.");
+  }
+  if (!response.ok) {
+    throw new Error(`Windows WASAPI bridge returned HTTP ${response.status}.`);
+  }
+
+  const payload: unknown = await response.json();
+  if (!isRecord(payload)) throw new Error("Windows WASAPI bridge returned an invalid status response.");
+  if (payload.ready !== true) {
+    throw new Error(typeof payload.error === "string" ? payload.error : "Windows WASAPI bridge is not ready.");
+  }
+  if (payload.inputChannels !== 8) {
+    throw new Error(`Windows WASAPI bridge reports ${String(payload.inputChannels)} channels; 8 are required.`);
+  }
+  if (typeof payload.sampleRate !== "number" || !Number.isFinite(payload.sampleRate)) {
+    throw new Error("Windows WASAPI bridge returned an invalid sample rate.");
+  }
+  if (typeof payload.sampleSize !== "number" || !Number.isFinite(payload.sampleSize)) {
+    throw new Error("Windows WASAPI bridge returned an invalid sample size.");
+  }
+
+  return {
+    ready: true,
+    inputChannels: 8,
+    sampleRate: payload.sampleRate,
+    sampleSize: payload.sampleSize,
+    source: typeof payload.source === "string" ? payload.source : "Windows WASAPI bridge",
+  };
+}
+
+export class WindowsWasapiBridgeAnalyzer implements AudioAnalyzer {
+  private snapshot: AudioSnapshot = {
+    inputChannels: 8,
+    channels: Array.from({ length: 8 }, () => ({ ...EMPTY_FEATURE })),
+  };
+  private readonly controller = new AbortController();
+  private timer: number | null = null;
+  private polling = false;
+  private failures = 0;
+  private disconnectNotified = false;
+  private closed = false;
+  onDisconnect: (() => void) | null = null;
+
+  private constructor(private readonly status: WasapiBridgeStatus) {}
+
+  static async connect(): Promise<WindowsWasapiBridgeAnalyzer> {
+    const analyzer = new WindowsWasapiBridgeAnalyzer(await requestWasapiBridgeStatus());
+    analyzer.startPolling();
+    return analyzer;
+  }
+
+  get deviceId(): string {
+    return "";
+  }
+
+  get diagnostics(): AudioCaptureDiagnostics {
+    return {
+      source: this.status.source,
+      trackLabel: "OP-XY Windows audio endpoint",
+      trackChannels: this.status.inputChannels,
+      trackSampleRate: this.status.sampleRate,
+      trackSampleSize: this.status.sampleSize,
+    };
+  }
+
+  private startPolling() {
+    void this.pollSnapshot();
+    this.timer = window.setInterval(() => { void this.pollSnapshot(); }, 100);
+  }
+
+  private async pollSnapshot() {
+    if (this.closed || this.polling) return;
+    this.polling = true;
+    try {
+      const response = await fetch(`${WASAPI_BRIDGE_URL}/snapshot`, {
+        cache: "no-store",
+        signal: this.controller.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      this.snapshot = parseWasapiBridgeSnapshot(await response.json() as unknown);
+      this.failures = 0;
+    } catch (error) {
+      if (this.closed) return;
+      this.failures += 1;
+      if (this.failures >= 5 && !this.disconnectNotified) {
+        this.disconnectNotified = true;
+        console.error("Windows WASAPI bridge stopped responding.", error);
+        this.onDisconnect?.();
+      }
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  read(): AudioSnapshot {
+    return this.snapshot;
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.controller.abort();
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+}
+
+export async function listAudioInputs(): Promise<AudioInputDevice[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    throw new Error("This browser cannot list audio input devices.");
+  }
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices
+    .filter((device) => device.kind === "audioinput")
+    .map((device, index) => ({
+      deviceId: device.deviceId,
+      label: device.label || `Audio input ${index + 1}`,
+    }));
+}

@@ -1,0 +1,90 @@
+{
+  "name": "op-xy-make-it-sound",
+  "productName": "Make it sound",
+  "description": "Audio-reactive MIDI controller for Teenage Engineering OP-XY",
+  "author": "mastadima-cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mastadima-cloud/make-it-sound-op-xy.git"
+  },
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "desktop": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/webmidi": "^2.0.10",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^25.0.1",
+    "typescript": "~5.7.2",
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "com.mastadima.makeitsound",
+    "productName": "Make it sound",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "opxy-wasapi-bridge.cs",
+        "to": "opxy-wasapi-bridge.cs"
+      },
+      {
+        "from": "opxy-wasapi-bridge.ps1",
+        "to": "opxy-wasapi-bridge.ps1"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+interface MIDIOutput {
+  clear(): void;
+}
