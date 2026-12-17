@@ -7,12 +7,16 @@ function isAudioOnlyPermission(permission, details) {
     !details?.mediaTypes?.includes("video");
 }
 
+function isAudioPermissionCheck(permission, details) {
+  return permission === "media" && details?.mediaType === "audio";
+}
+
 function canGrantPermissionRequest(permission, details) {
   return isAudioOnlyPermission(permission, details) || MIDI_PERMISSION_NAMES.has(permission);
 }
 
 function canGrantPermissionCheck(permission, details) {
-  return isAudioOnlyPermission(permission, details) || MIDI_PERMISSION_NAMES.has(permission);
+  return isAudioPermissionCheck(permission, details) || MIDI_PERMISSION_NAMES.has(permission);
 }
 
 module.exports = { canGrantPermissionCheck, canGrantPermissionRequest };

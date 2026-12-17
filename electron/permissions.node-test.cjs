@@ -12,9 +12,9 @@ describe("desktop permission policy", () => {
     const audio = { mediaTypes: ["audio"] };
     const audioAndVideo = { mediaTypes: ["audio", "video"] };
     assert.equal(canGrantPermissionRequest("media", audio), true);
-    assert.equal(canGrantPermissionCheck("media", audio), true);
     assert.equal(canGrantPermissionRequest("media", audioAndVideo), false);
-    assert.equal(canGrantPermissionCheck("media", audioAndVideo), false);
+    assert.equal(canGrantPermissionCheck("media", { mediaType: "audio" }), true);
+    assert.equal(canGrantPermissionCheck("media", { mediaType: "video" }), false);
     assert.equal(canGrantPermissionRequest("notifications"), false);
     assert.equal(canGrantPermissionCheck("notifications"), false);
   });
