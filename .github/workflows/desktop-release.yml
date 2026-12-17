@@ -20,11 +20,11 @@ jobs:
             platform: windows
             arch: x64
             target: --win nsis --x64
-          - runner: macos-latest
+          - runner: macos-15-intel
             platform: macOS
             arch: x64
             target: --mac dmg zip --x64
-          - runner: macos-latest
+          - runner: macos-15
             platform: macOS
             arch: arm64
             target: --mac dmg zip --arm64
