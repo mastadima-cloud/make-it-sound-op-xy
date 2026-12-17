@@ -42,7 +42,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
-          path: release/*
+          path: |
+            release/*Setup*.exe
+            release/*.dmg
+            release/*.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -58,11 +61,24 @@ jobs:
         with:
           pattern: desktop-*
           path: release-assets
-          merge-multiple: true
       - name: Create release and upload installers
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           gh release create "$TAG_NAME" --title "$TAG_NAME" --generate-notes
-          find release-assets -type f -print0 | xargs -0 -r gh release upload "$TAG_NAME"
+          mkdir -p upload-assets
+          for artifact_dir in release-assets/desktop-*; do
+            [ -d "$artifact_dir" ] || continue
+            artifact_name="${artifact_dir##*/desktop-}"
+            while IFS= read -r -d '' file; do
+              base_name="${file##*/}"
+              cp "$file" "upload-assets/${artifact_name}-${base_name}"
+            done < <(find "$artifact_dir" -type f \( -iname '*setup*.exe' -o -iname '*.dmg' -o -iname '*.zip' \) -print0)
+          done
+          mapfile -d '' installers < <(find upload-assets -type f -print0)
+          if [ "${#installers[@]}" -ne 5 ]; then
+            echo "Expected 5 Windows and macOS installer files; found ${#installers[@]}." >&2
+            exit 1
+          fi
+          gh release upload "$TAG_NAME" "${installers[@]}"
