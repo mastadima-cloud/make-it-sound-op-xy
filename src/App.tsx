@@ -107,6 +107,7 @@ function formatAudioDiagnostics(info: AudioCaptureDiagnostics): string {
     `channels=${info.trackChannels ?? "unknown"}`,
     `channelRange=${info.trackChannelRange ?? "unknown"}`,
     `channelRequest=${info.channelCountRequest ?? "n/a"}`,
+    `deviceSelection=${info.deviceSelection ?? "n/a"}`,
     `sampleRate=${info.trackSampleRate ?? "unknown"}`,
     `sampleSize=${info.trackSampleSize ?? "unknown"}`,
   ];
@@ -264,7 +265,8 @@ function App() {
     preset: Exclude<SoundEnhancerPreset, "off">,
     requestId?: number,
   ): Promise<boolean> {
-    const analyzer = await USBAudioAnalyzer.connect(selectedAudioId || undefined);
+    const selectedInput = audioInputs.find((device) => device.deviceId === selectedAudioId);
+    const analyzer = await USBAudioAnalyzer.connect(selectedAudioId || undefined, selectedInput?.label);
     if (requestId !== undefined && requestId !== soundEnhancerRequestRef.current) {
       await analyzer.close();
       return false;
@@ -414,7 +416,7 @@ function App() {
 
       const analyzer = source === "wasapi"
         ? await WindowsWasapiBridgeAnalyzer.connect()
-        : await USBAudioAnalyzer.connect(selectedAudioId || undefined);
+        : await USBAudioAnalyzer.connect(selectedAudioId || undefined, selectedInput?.label);
       audioAnalyzerRef.current = analyzer;
       if (source === "chrome" && analyzer instanceof USBAudioAnalyzer) {
         analyzer.setSoundEnhancer(soundEnhancerPreset);
@@ -579,8 +581,12 @@ function App() {
     ].join("\n");
 
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser context.");
-      await navigator.clipboard.writeText(report);
+      if (window.opxyDesktop?.copyText) {
+        await window.opxyDesktop.copyText(report);
+      } else {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser context.");
+        await navigator.clipboard.writeText(report);
+      }
       setSettingsMessage("Diagnostic report copied. Paste it into the chat.");
     } catch (error) {
       setSettingsMessage(`Could not copy diagnostics: ${errorText(error)} Select the log below and copy it manually.`);

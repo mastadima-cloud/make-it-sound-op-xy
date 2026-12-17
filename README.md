@@ -19,7 +19,7 @@ The desktop app runs locally and does not require Chrome. On Windows it bundles 
 
 Release builds are unsigned. Windows may show a SmartScreen warning; macOS may require confirming the app with Finder's **Open** command. Signed/notarized distribution requires platform signing credentials and is not configured in this repository.
 
-To publish a new release, push a version tag such as `v0.1.10`. GitHub Actions runs tests and builds the Windows installer plus macOS Intel and Apple Silicon DMG/ZIP files, then attaches them to a GitHub Release.
+To publish a new release, push a version tag such as `v0.1.11`. GitHub Actions runs tests and builds the Windows installer plus macOS Intel and Apple Silicon DMG/ZIP files, then attaches them to a GitHub Release.
 
 ## Connect an OP-XY
 

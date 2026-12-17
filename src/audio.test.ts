@@ -7,6 +7,7 @@ import {
   isChannelCountConstraintError,
   measureAudioChannel,
   parseWasapiBridgeSnapshot,
+  resolveAudioInputDevice,
   SPECTRUM_BAND_COUNT,
 } from "./audio";
 
@@ -30,6 +31,27 @@ describe("isChannelCountConstraintError", () => {
     expect(isChannelCountConstraintError({ name: "OverconstrainedError" })).toBe(true);
     expect(isChannelCountConstraintError({ name: "OverconstrainedError", constraint: "deviceId" })).toBe(false);
     expect(isChannelCountConstraintError({ name: "NotAllowedError" })).toBe(false);
+  });
+});
+
+describe("resolveAudioInputDevice", () => {
+  const devices = [
+    { deviceId: "mic-id", label: "MacBook Microphone" },
+    { deviceId: "opxy-new-id", label: "OP-XY" },
+  ];
+
+  it("prefers an exact device ID and refreshes a changed ID by the selected label", () => {
+    expect(resolveAudioInputDevice(devices, "opxy-new-id", "OP-XY")).toEqual(devices[1]);
+    expect(resolveAudioInputDevice(devices, "opxy-old-id", "OP-XY")).toEqual(devices[1]);
+  });
+
+  it("does not silently substitute another input when the selected one is gone", () => {
+    expect(resolveAudioInputDevice(devices, "missing-id", "Disconnected OP-XY")).toBeUndefined();
+    expect(resolveAudioInputDevice(devices)).toBeUndefined();
+    expect(resolveAudioInputDevice([
+      { deviceId: "first", label: "Audio input 1" },
+      { deviceId: "second", label: "Audio input 1" },
+    ], "stale-id", "Audio input 1")).toBeUndefined();
   });
 });
 

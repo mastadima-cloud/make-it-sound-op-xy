@@ -46,12 +46,25 @@ export interface AudioInputDevice {
   label: string;
 }
 
+export function resolveAudioInputDevice(
+  devices: AudioInputDevice[],
+  deviceId?: string,
+  deviceLabel?: string,
+): AudioInputDevice | undefined {
+  if (!deviceId && !deviceLabel) return undefined;
+  const byId = devices.find((device) => device.deviceId === deviceId);
+  if (byId) return byId;
+  const labelMatches = devices.filter((device) => device.label === deviceLabel);
+  return labelMatches.length === 1 ? labelMatches[0] : undefined;
+}
+
 export interface AudioCaptureDiagnostics {
   source: string;
   trackLabel: string;
   trackChannels: number | null;
   trackChannelRange?: string | null;
   channelCountRequest?: string;
+  deviceSelection?: string;
   trackSampleRate: number | null;
   trackSampleSize: number | null;
   contextState?: AudioContextState;
@@ -202,6 +215,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
         return range ? `${range.min}-${range.max}` : null;
       })(),
       channelCountRequest: this.channelCountRequest,
+      deviceSelection: this.deviceSelection,
       trackSampleRate: settings.sampleRate ?? null,
       trackSampleSize: settings.sampleSize ?? null,
       contextState: this.context.state,
@@ -217,6 +231,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
     analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>,
     soundEnhancer: SoundEnhancerNodes,
     private readonly channelCountRequest: string,
+    private readonly deviceSelection: string,
   ) {
     this.stream = stream;
     this.context = context;
@@ -227,13 +242,27 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
     audioTrack.addEventListener("ended", this.handleTrackEnded);
   }
 
-  static async connect(deviceId?: string): Promise<USBAudioAnalyzer> {
+  static async connect(deviceId?: string, deviceLabel?: string): Promise<USBAudioAnalyzer> {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("This browser does not provide microphone or USB audio input access.");
     }
 
+    let selectedDeviceId = deviceId;
+    let selectedDeviceLabel = deviceLabel;
+    if (deviceId) {
+      const currentInputs = await listAudioInputs();
+      const selectedDevice = resolveAudioInputDevice(currentInputs, deviceId, deviceLabel);
+      if (!selectedDevice) {
+        throw new Error(
+          `The selected audio input${deviceLabel ? ` "${deviceLabel}"` : ""} is no longer available. Refresh inputs and select it again.`,
+        );
+      }
+      selectedDeviceId = selectedDevice.deviceId;
+      selectedDeviceLabel = selectedDevice.label;
+    }
+
     const audioConstraints: MediaTrackConstraints = {
-      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      ...(selectedDeviceId ? { deviceId: { ideal: selectedDeviceId } } : {}),
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
@@ -259,6 +288,11 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
     try {
       const audioTrack = stream.getAudioTracks()[0];
       if (!audioTrack) throw new Error("The selected input did not provide an audio track.");
+      if (selectedDeviceLabel && audioTrack.label && audioTrack.label !== selectedDeviceLabel) {
+        throw new Error(
+          `Requested "${selectedDeviceLabel}" but the system opened "${audioTrack.label}". Refresh inputs and reselect the OP-XY.`,
+        );
+      }
       const inputChannels = audioTrack.getSettings().channelCount ?? 1;
       const audioContext = new AudioContext();
       context = audioContext;
@@ -312,6 +346,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
         analysers,
         { lowShelf, highShelf, compressor, shaper, output: enhancerOutput },
         channelCountRequest,
+        selectedDeviceId ? "preferred device ID; input label verified" : "system default",
       );
     } catch (error) {
       for (const track of stream.getTracks()) track.stop();
