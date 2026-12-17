@@ -357,6 +357,9 @@ input[type="range"] { width: 100%; height: 3px; margin: 11px 0 6px; accent-color
 .settings-section-heading h2 { margin: 0; font-size: 15px; }
 .settings-device-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
 .settings-actions-group { display: flex; gap: 8px; }
+.sound-enhancer-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.sound-enhancer-options .settings-action { min-width: 76px; }
+.sound-enhancer-status { margin: 8px 0 0; color: #788176; font: 8px var(--mono); line-height: 1.5; }
 .settings-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; color: #838b83; font: 8px var(--mono); letter-spacing: .08em; }
 .settings-field select, .settings-field input:not([type="range"]) {
   width: 100%;

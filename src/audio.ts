@@ -19,7 +19,10 @@ export const FREQUENCY_LAYER_RANGES = [
 export interface AudioSnapshot {
   inputChannels: number;
   channels: AudioChannelFeature[];
+  spectrumResolution?: "24-band" | "3-band";
 }
+
+export type SoundEnhancerPreset = "off" | "warm" | "punch" | "bright";
 
 export function getFrequencyLayerLevels(snapshot: AudioSnapshot): number[] {
   const activeChannels = snapshot.channels
@@ -56,9 +59,43 @@ export interface AudioCaptureDiagnostics {
 export interface AudioAnalyzer {
   readonly deviceId: string;
   readonly diagnostics: AudioCaptureDiagnostics;
+  readonly lastError?: string;
   onDisconnect: (() => void) | null;
   read(): AudioSnapshot;
   close(): Promise<void>;
+}
+
+interface SoundEnhancerNodes {
+  lowShelf: BiquadFilterNode;
+  highShelf: BiquadFilterNode;
+  compressor: DynamicsCompressorNode;
+  shaper: WaveShaperNode;
+  output: GainNode;
+}
+
+interface SoundEnhancerSettings {
+  lowShelfDb: number;
+  highShelfDb: number;
+  thresholdDb: number;
+  ratio: number;
+  drive: number;
+  outputGain: number;
+}
+
+const SOUND_ENHANCER_SETTINGS: Record<Exclude<SoundEnhancerPreset, "off">, SoundEnhancerSettings> = {
+  warm: { lowShelfDb: 2.5, highShelfDb: 1, thresholdDb: -20, ratio: 2.5, drive: 1.12, outputGain: 0.82 },
+  punch: { lowShelfDb: 2, highShelfDb: 2, thresholdDb: -24, ratio: 4.5, drive: 1.5, outputGain: 0.9 },
+  bright: { lowShelfDb: 0.5, highShelfDb: 4, thresholdDb: -21, ratio: 3.2, drive: 1.35, outputGain: 0.85 },
+};
+
+export function createSaturationCurve(drive: number): Float32Array {
+  const curve = new Float32Array(2_048);
+  const normalization = Math.tanh(drive);
+  for (let index = 0; index < curve.length; index += 1) {
+    const input = (index / (curve.length - 1)) * 2 - 1;
+    curve[index] = Math.tanh(input * drive) / normalization;
+  }
+  return curve;
 }
 
 const EMPTY_FEATURE: AudioChannelFeature = {
@@ -143,6 +180,7 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
   private readonly audioTrack: MediaStreamTrack;
   private readonly inputChannels: number;
   private readonly analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>;
+  private readonly soundEnhancer: SoundEnhancerNodes;
   private closed = false;
   onDisconnect: (() => void) | null = null;
   private readonly handleTrackEnded = () => this.onDisconnect?.();
@@ -170,12 +208,14 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
     audioTrack: MediaStreamTrack,
     inputChannels: number,
     analysers: Array<{ node: AnalyserNode; timeData: Float32Array; spectrum: Uint8Array }>,
+    soundEnhancer: SoundEnhancerNodes,
   ) {
     this.stream = stream;
     this.context = context;
     this.audioTrack = audioTrack;
     this.inputChannels = inputChannels;
     this.analysers = analysers;
+    this.soundEnhancer = soundEnhancer;
     audioTrack.addEventListener("ended", this.handleTrackEnded);
   }
 
@@ -207,6 +247,31 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
       const source = audioContext.createMediaStreamSource(stream);
       const splitter = audioContext.createChannelSplitter(8);
       source.connect(splitter);
+      const highPass = audioContext.createBiquadFilter();
+      highPass.type = "highpass";
+      highPass.frequency.value = 28;
+      const lowShelf = audioContext.createBiquadFilter();
+      lowShelf.type = "lowshelf";
+      lowShelf.frequency.value = 150;
+      const compressor = audioContext.createDynamicsCompressor();
+      compressor.knee.value = 18;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.16;
+      const highShelf = audioContext.createBiquadFilter();
+      highShelf.type = "highshelf";
+      highShelf.frequency.value = 6_000;
+      const shaper = audioContext.createWaveShaper();
+      shaper.oversample = "2x";
+      shaper.curve = createSaturationCurve(1);
+      const enhancerOutput = audioContext.createGain();
+      enhancerOutput.gain.value = 0;
+      source.connect(highPass);
+      highPass.connect(lowShelf);
+      lowShelf.connect(compressor);
+      compressor.connect(highShelf);
+      highShelf.connect(shaper);
+      shaper.connect(enhancerOutput);
+      enhancerOutput.connect(audioContext.destination);
       const analysers = Array.from({ length: 8 }, (_, channel) => {
         const node = audioContext.createAnalyser();
         node.fftSize = 2_048;
@@ -219,7 +284,14 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
         };
       });
 
-      return new USBAudioAnalyzer(stream, audioContext, audioTrack, inputChannels, analysers);
+      return new USBAudioAnalyzer(
+        stream,
+        audioContext,
+        audioTrack,
+        inputChannels,
+        analysers,
+        { lowShelf, highShelf, compressor, shaper, output: enhancerOutput },
+      );
     } catch (error) {
       for (const track of stream.getTracks()) track.stop();
       if (context && context.state !== "closed") await context.close();
@@ -235,7 +307,25 @@ export class USBAudioAnalyzer implements AudioAnalyzer {
       return measureAudioChannel(timeData, spectrum, this.context.sampleRate, node.fftSize);
     });
 
-    return { inputChannels: this.inputChannels, channels };
+    return { inputChannels: this.inputChannels, channels, spectrumResolution: "24-band" };
+  }
+
+  setSoundEnhancer(preset: SoundEnhancerPreset): void {
+    if (this.closed) return;
+    const { lowShelf, highShelf, compressor, shaper, output } = this.soundEnhancer;
+    const now = this.context.currentTime;
+    if (preset === "off") {
+      output.gain.setTargetAtTime(0, now, 0.025);
+      return;
+    }
+
+    const settings = SOUND_ENHANCER_SETTINGS[preset];
+    lowShelf.gain.setTargetAtTime(settings.lowShelfDb, now, 0.025);
+    highShelf.gain.setTargetAtTime(settings.highShelfDb, now, 0.025);
+    compressor.threshold.setTargetAtTime(settings.thresholdDb, now, 0.025);
+    compressor.ratio.setTargetAtTime(settings.ratio, now, 0.025);
+    shaper.curve = createSaturationCurve(settings.drive);
+    output.gain.setTargetAtTime(settings.outputGain, now, 0.025);
   }
 
   async close(): Promise<void> {
@@ -256,6 +346,8 @@ interface WasapiBridgeStatus {
 }
 
 const WASAPI_BRIDGE_URL = "http://127.0.0.1:47831";
+const WASAPI_POLL_INTERVAL_MS = 100;
+const WASAPI_FAILURE_LIMIT = 20;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -269,6 +361,20 @@ function readFiniteNumber(record: Record<string, unknown>, key: string): number 
   return value;
 }
 
+function coarseSpectrumFromBands(entry: Record<string, unknown>): number[] {
+  const low = readFiniteNumber(entry, "low");
+  const mid = readFiniteNumber(entry, "mid");
+  const high = readFiniteNumber(entry, "high");
+  if ([low, mid, high].some((value) => value < 0 || value > 1)) {
+    throw new Error("Windows audio bridge returned an invalid low/mid/high level.");
+  }
+  return Array.from({ length: SPECTRUM_BAND_COUNT }, (_, index) => {
+    if (index < 5) return low / 5;
+    if (index < 15) return mid / 10;
+    return high / 9;
+  });
+}
+
 export function parseWasapiBridgeSnapshot(value: unknown): AudioSnapshot {
   if (isRecord(value) && typeof value.error === "string") {
     throw new Error(`Windows audio bridge capture failed: ${value.error}`);
@@ -278,17 +384,24 @@ export function parseWasapiBridgeSnapshot(value: unknown): AudioSnapshot {
   }
 
   const rawChannels: unknown[] = value.channels;
+  let hasCoarseSpectrum = false;
   const channels = rawChannels.map((entry) => {
     if (!isRecord(entry)) throw new Error("Windows audio bridge returned an invalid channel measurement.");
-    if (!Array.isArray(entry.spectrum) || entry.spectrum.length !== SPECTRUM_BAND_COUNT) {
-      throw new Error(`Windows audio bridge must provide ${SPECTRUM_BAND_COUNT} spectrum bands per channel.`);
-    }
-    const spectrum = entry.spectrum.map((band) => {
-      if (typeof band !== "number" || !Number.isFinite(band) || band < 0 || band > 1) {
-        throw new Error("Windows audio bridge returned an invalid spectrum band.");
+    let spectrum: number[];
+    if (entry.spectrum === undefined) {
+      hasCoarseSpectrum = true;
+      spectrum = coarseSpectrumFromBands(entry);
+    } else {
+      if (!Array.isArray(entry.spectrum) || entry.spectrum.length !== SPECTRUM_BAND_COUNT) {
+        throw new Error(`Windows audio bridge must provide ${SPECTRUM_BAND_COUNT} spectrum bands per channel.`);
       }
-      return band;
-    });
+      spectrum = entry.spectrum.map((band) => {
+        if (typeof band !== "number" || !Number.isFinite(band) || band < 0 || band > 1) {
+          throw new Error("Windows audio bridge returned an invalid spectrum band.");
+        }
+        return band;
+      });
+    }
     return {
       rms: readFiniteNumber(entry, "rms"),
       centroidHz: readFiniteNumber(entry, "centroidHz"),
@@ -299,7 +412,7 @@ export function parseWasapiBridgeSnapshot(value: unknown): AudioSnapshot {
     };
   });
 
-  return { inputChannels: 8, channels };
+  return { inputChannels: 8, channels, spectrumResolution: hasCoarseSpectrum ? "3-band" : "24-band" };
 }
 
 async function requestWasapiBridgeStatus(): Promise<WasapiBridgeStatus> {
@@ -341,16 +454,22 @@ export class WindowsWasapiBridgeAnalyzer implements AudioAnalyzer {
   private snapshot: AudioSnapshot = {
     inputChannels: 8,
     channels: Array.from({ length: 8 }, () => ({ ...EMPTY_FEATURE })),
+    spectrumResolution: "24-band",
   };
   private readonly controller = new AbortController();
   private timer: number | null = null;
   private polling = false;
   private failures = 0;
+  private error = "";
   private disconnectNotified = false;
   private closed = false;
   onDisconnect: (() => void) | null = null;
 
   private constructor(private readonly status: WasapiBridgeStatus) {}
+
+  get lastError(): string {
+    return this.error;
+  }
 
   static async connect(): Promise<WindowsWasapiBridgeAnalyzer> {
     const analyzer = new WindowsWasapiBridgeAnalyzer(await requestWasapiBridgeStatus());
@@ -374,7 +493,7 @@ export class WindowsWasapiBridgeAnalyzer implements AudioAnalyzer {
 
   private startPolling() {
     void this.pollSnapshot();
-    this.timer = window.setInterval(() => { void this.pollSnapshot(); }, 100);
+    this.timer = window.setInterval(() => { void this.pollSnapshot(); }, WASAPI_POLL_INTERVAL_MS);
   }
 
   private async pollSnapshot() {
@@ -388,12 +507,14 @@ export class WindowsWasapiBridgeAnalyzer implements AudioAnalyzer {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       this.snapshot = parseWasapiBridgeSnapshot(await response.json() as unknown);
       this.failures = 0;
+      this.error = "";
     } catch (error) {
       if (this.closed) return;
       this.failures += 1;
-      if (this.failures >= 5 && !this.disconnectNotified) {
+      this.error = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      if (this.failures >= WASAPI_FAILURE_LIMIT && !this.disconnectNotified) {
         this.disconnectNotified = true;
-        console.error("Windows WASAPI bridge stopped responding.", error);
+        console.error("Windows WASAPI bridge stopped responding.", this.error);
         this.onDisconnect?.();
       }
     } finally {

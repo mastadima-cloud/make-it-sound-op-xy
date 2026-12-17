@@ -9,6 +9,7 @@ import {
   type AudioCaptureDiagnostics,
   type AudioInputDevice,
   type AudioSnapshot,
+  type SoundEnhancerPreset,
   SPECTRUM_BAND_COUNT,
 } from "./audio";
 import { MidiController, requestMidiAccess } from "./midi";
@@ -27,6 +28,13 @@ const EMPTY_FEATURE: AudioChannelFeature = {
   mid: 0,
   high: 0,
   spectrum: Array(SPECTRUM_BAND_COUNT).fill(0),
+};
+
+const SOUND_ENHANCER_DESCRIPTIONS: Record<SoundEnhancerPreset, string> = {
+  off: "No processing and no app audio output.",
+  warm: "Adds low-end body with gentle compression.",
+  punch: "Stronger compression and saturation for a denser, punchier sound.",
+  bright: "Pushes the high end forward with moderate compression.",
 };
 
 function emptyAudioSnapshot(): AudioSnapshot {
@@ -118,6 +126,7 @@ function App() {
   const [audioMonitoring, setAudioMonitoring] = useState(false);
   const [audioCaptureSource, setAudioCaptureSource] = useState<"chrome" | "wasapi" | null>(null);
   const [audioSnapshot, setAudioSnapshot] = useState<AudioSnapshot>(emptyAudioSnapshot);
+  const [soundEnhancerPreset, setSoundEnhancerPreset] = useState<SoundEnhancerPreset>("off");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState(
     "Choose a MIDI output. The button changes track controls only; it never generates or sends notes.",
@@ -131,10 +140,12 @@ function App() {
 
   const midiControllerRef = useRef<MidiController | null>(null);
   const audioAnalyzerRef = useRef<AudioAnalyzer | null>(null);
+  const soundEnhancerAnalyzerRef = useRef<USBAudioAnalyzer | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const audioAutoStartAttemptedRef = useRef(false);
+  const soundEnhancerRequestRef = useRef(0);
 
   const output = useMemo(
     () => outputs.find((candidate) => candidate.id === selectedOutputId && candidate.state === "connected") ?? null,
@@ -225,7 +236,11 @@ function App() {
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     const analyzer = audioAnalyzerRef.current;
+    const soundEnhancerAnalyzer = soundEnhancerAnalyzerRef.current;
     if (analyzer) void analyzer.close().catch((error: unknown) => console.error("Could not close USB audio input.", error));
+    if (soundEnhancerAnalyzer) {
+      void soundEnhancerAnalyzer.close().catch((error: unknown) => console.error("Could not close sound enhancer monitor.", error));
+    }
   }, []);
 
   function flashFeedback(label: string) {
@@ -235,6 +250,86 @@ function App() {
       setFeedback("");
       feedbackTimerRef.current = null;
     }, 1_300);
+  }
+
+  async function closeSoundEnhancerMonitor() {
+    const analyzer = soundEnhancerAnalyzerRef.current;
+    soundEnhancerAnalyzerRef.current = null;
+    if (analyzer) await analyzer.close();
+  }
+
+  async function openSoundEnhancerMonitor(
+    preset: Exclude<SoundEnhancerPreset, "off">,
+    requestId?: number,
+  ): Promise<boolean> {
+    const analyzer = await USBAudioAnalyzer.connect(selectedAudioId || undefined);
+    if (requestId !== undefined && requestId !== soundEnhancerRequestRef.current) {
+      await analyzer.close();
+      return false;
+    }
+    analyzer.setSoundEnhancer(preset);
+    soundEnhancerAnalyzerRef.current = analyzer;
+    analyzer.onDisconnect = () => {
+      if (soundEnhancerAnalyzerRef.current !== analyzer) return;
+      soundEnhancerAnalyzerRef.current = null;
+      void analyzer.close().catch((error: unknown) => {
+        addDiagnostic(`Could not close disconnected sound enhancer monitor: ${diagnosticError(error)}`);
+      });
+      setSoundEnhancerPreset("off");
+      setSettingsMessage("The sound-enhancer input disconnected. Eight-channel analysis is still active; reconnect the input to use effects.");
+      addDiagnostic("Sound enhancer monitor input ended unexpectedly.");
+      flashFeedback("FX LOST");
+    };
+    addDiagnostic(`Sound enhancer monitor opened: ${formatAudioDiagnostics(analyzer.diagnostics)}; preset=${preset}`);
+    return true;
+  }
+
+  async function selectSoundEnhancer(preset: SoundEnhancerPreset) {
+    const requestId = soundEnhancerRequestRef.current + 1;
+    soundEnhancerRequestRef.current = requestId;
+    setSoundEnhancerPreset(preset);
+    const analyzer = audioAnalyzerRef.current;
+    if (analyzer instanceof USBAudioAnalyzer) {
+      analyzer.setSoundEnhancer(preset);
+      await closeSoundEnhancerMonitor();
+      addDiagnostic(`Sound enhancer preset changed to ${preset} on the active Chrome audio stream.`);
+      setSettingsMessage(preset === "off"
+        ? "Sound enhancer is off."
+        : `${preset.toUpperCase()} enhancer active. Processed audio is sent to the computer's default audio output; use headphones.`);
+      return;
+    }
+
+    if (preset === "off") {
+      await closeSoundEnhancerMonitor();
+      addDiagnostic("Sound enhancer turned off.");
+      setSettingsMessage("Sound enhancer is off.");
+      return;
+    }
+
+    if (audioMonitoring && audioCaptureSource === "wasapi") {
+      try {
+        const existing = soundEnhancerAnalyzerRef.current;
+        if (existing) existing.setSoundEnhancer(preset);
+        else if (!await openSoundEnhancerMonitor(preset, requestId)) return;
+        addDiagnostic(`Sound enhancer preset changed to ${preset} while Windows WASAPI analysis remains active.`);
+        setSettingsMessage(
+          `${preset.toUpperCase()} enhancer active through a separate Chrome audio monitor. Eight-channel WASAPI analysis is unchanged; use headphones.`,
+        );
+      } catch (error) {
+        if (requestId !== soundEnhancerRequestRef.current) return;
+        setSoundEnhancerPreset("off");
+        const detail = audioErrorText(error);
+        addDiagnostic(`Sound enhancer monitor failed: ${diagnosticError(error)}`);
+        setSettingsMessage(`Eight-channel analysis remains active, but the sound enhancer could not open its audio monitor: ${detail}`);
+        flashFeedback("FX ERROR");
+      }
+      return;
+    }
+
+    setSettingsMessage(
+      `${preset.toUpperCase()} preset selected. Tap Make it sound to start audio capture and hear the processed signal through the computer's default output.`,
+    );
+    addDiagnostic(`Sound enhancer preset selected: ${preset}; waiting for audio capture.`);
   }
 
   function beginHold() {
@@ -310,6 +405,7 @@ function App() {
         await window.opxyDesktop.startWasapiBridge();
         addDiagnostic("Packaged Windows WASAPI helper started.");
       }
+      await closeSoundEnhancerMonitor();
       const previous = audioAnalyzerRef.current;
       if (previous) await previous.close();
       audioAnalyzerRef.current = null;
@@ -318,22 +414,35 @@ function App() {
         ? await WindowsWasapiBridgeAnalyzer.connect()
         : await USBAudioAnalyzer.connect(selectedAudioId || undefined);
       audioAnalyzerRef.current = analyzer;
+      if (source === "chrome" && analyzer instanceof USBAudioAnalyzer) {
+        analyzer.setSoundEnhancer(soundEnhancerPreset);
+      }
       analyzer.onDisconnect = () => {
         if (audioAnalyzerRef.current !== analyzer) return;
+        const failureReason = analyzer instanceof WindowsWasapiBridgeAnalyzer && analyzer.lastError
+          ? analyzer.lastError
+          : "No further bridge error details were reported.";
         audioAnalyzerRef.current = null;
+        void analyzer.close().catch((error: unknown) => {
+          addDiagnostic(`Could not close disconnected audio analyzer: ${diagnosticError(error)}`);
+        });
         setAudioMonitoring(false);
         setAudioCaptureSource(null);
         setAudioSnapshot(emptyAudioSnapshot());
+        void closeSoundEnhancerMonitor().catch((error: unknown) => {
+          addDiagnostic(`Could not close sound enhancer monitor after input disconnect: ${diagnosticError(error)}`);
+        });
         if (source === "wasapi" && window.opxyDesktop?.platform === "win32") {
           void window.opxyDesktop.stopWasapiBridge().catch((error: unknown) => {
             addDiagnostic(`Could not stop packaged WASAPI helper: ${diagnosticError(error)}`);
           });
         }
         setSettingsMessage(source === "wasapi"
-          ? "Windows WASAPI bridge stopped responding. Restart audio capture."
+          ? `Windows WASAPI bridge stopped responding: ${failureReason}`
           : "USB audio input disconnected. Reconnect it and restart analysis.");
+        if (source === "wasapi") setAudioDeviceMessage(`WASAPI bridge stopped: ${failureReason}`);
         addDiagnostic(source === "wasapi"
-          ? "Windows WASAPI bridge stopped responding."
+          ? `Windows WASAPI bridge stopped responding: ${failureReason}`
           : "Audio input track ended unexpectedly.");
         flashFeedback("AUDIO LOST");
       };
@@ -368,7 +477,30 @@ function App() {
           ? `${source === "wasapi" ? "Windows WASAPI bridge" : "Audio input"} detected eight channels. Route OP-XY tracks to separate USB channels for per-track analysis.`
           : `${snapshot.inputChannels} input channel(s) detected. On Windows, try the WASAPI bridge to access OP-XY's separate USB channels.`,
       );
+      if (source === "wasapi" && soundEnhancerPreset !== "off") {
+        try {
+          await openSoundEnhancerMonitor(soundEnhancerPreset);
+          setSettingsMessage(
+            `${snapshot.inputChannels} channel(s) analyzed by Windows WASAPI. ${soundEnhancerPreset.toUpperCase()} processing is monitored separately through the computer's default audio output; use headphones.`,
+          );
+        } catch (error) {
+          setSoundEnhancerPreset("off");
+          const detail = audioErrorText(error);
+          addDiagnostic(`Sound enhancer monitor failed: ${diagnosticError(error)}`);
+          setSettingsMessage(`Audio analysis is active, but the sound enhancer could not open its audio monitor: ${detail}`);
+          flashFeedback("FX ERROR");
+        }
+      } else if (source === "chrome" && soundEnhancerPreset !== "off") {
+        setSettingsMessage(
+          `${snapshot.inputChannels} input channel(s) detected. ${soundEnhancerPreset.toUpperCase()} processing is monitored through the computer's default audio output; use headphones.`,
+        );
+      }
     } catch (error) {
+      try {
+        await closeSoundEnhancerMonitor();
+      } catch (closeError) {
+        addDiagnostic(`Could not close sound enhancer monitor after capture failure: ${diagnosticError(closeError)}`);
+      }
       if (source === "wasapi" && window.opxyDesktop?.platform === "win32") {
         try {
           await window.opxyDesktop.stopWasapiBridge();
@@ -392,14 +524,17 @@ function App() {
 
   async function stopAudioMonitor() {
     const analyzer = audioAnalyzerRef.current;
+    const soundEnhancerAnalyzer = soundEnhancerAnalyzerRef.current;
     const stoppedSource = audioCaptureSource;
     audioAnalyzerRef.current = null;
+    soundEnhancerAnalyzerRef.current = null;
     setAudioMonitoring(false);
     setAudioCaptureSource(null);
     setAudioSnapshot(emptyAudioSnapshot());
     addDiagnostic("Audio monitoring stopped by user.");
     try {
       if (analyzer) await analyzer.close();
+      if (soundEnhancerAnalyzer) await soundEnhancerAnalyzer.close();
       if (stoppedSource === "wasapi" && window.opxyDesktop?.platform === "win32") {
         await window.opxyDesktop.stopWasapiBridge();
       }
@@ -430,6 +565,9 @@ function App() {
       `selectedInput=${selectedInput?.label || "system default"}`,
       `audioMonitoring=${audioMonitoring}`,
       `audioCaptureSource=${audioCaptureSource || "stopped"}`,
+      `soundEnhancerPreset=${soundEnhancerPreset}`,
+      `soundEnhancerMonitor=${Boolean(soundEnhancerAnalyzerRef.current)}`,
+      `spectrumResolution=${currentSnapshot.spectrumResolution || "unknown"}`,
       `inputChannels=${currentSnapshot.inputChannels}`,
       `channelRms=${currentLevels}`,
       `audioStatus=${audioDeviceMessage}`,
@@ -687,7 +825,11 @@ function App() {
                   ? `${audioSnapshot.inputChannels} input channel(s) · ${audioSnapshot.inputChannels >= 8 ? "8-channel input" : "8 required"} · ${maxLevel > 0.001 ? "signal detected" : "no signal detected — check OP-XY routing/volume"}`
                   : "No active audio stream. Start the audio test to capture the synth."}
               </div>
-              <p className="frequency-key">Per channel: spectral centroid, RMS level, and low / mid / high energy.</p>
+              <p className="frequency-key">
+                {audioSnapshot.spectrumResolution === "3-band"
+                  ? "Older WASAPI bridge format detected: the five visual layers are approximated from low / mid / high bands."
+                  : "Per channel: spectral centroid, RMS level, and low / mid / high energy."}
+              </p>
               <div className="audio-readouts">
                 {TRACKS.map((track, index) => {
                   const feature = audioSnapshot.channels[index];
@@ -730,6 +872,43 @@ function App() {
             <section className="settings-section">
               <div className="settings-section-heading">
                 <span>03</span>
+                <h2>Sound enhancer</h2>
+              </div>
+              <p className="settings-help">
+                Soundgoodizer-inspired app-side processing: compression, tone shaping, and soft saturation. It affects
+                only audio monitored through this app; it does not change OP-XY's internal sound or send MIDI effects.
+                Processed audio plays through your computer's default output. Use headphones and avoid routing that
+                output back into OP-XY.
+              </p>
+              <div className="sound-enhancer-options" role="group" aria-label="Sound enhancer preset">
+                {([
+                  ["off", "OFF"],
+                  ["warm", "WARM"],
+                  ["punch", "PUNCH"],
+                  ["bright", "BRIGHT"],
+                ] as const).map(([preset, label]) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`settings-action ${soundEnhancerPreset === preset ? "is-active" : ""}`}
+                    aria-pressed={soundEnhancerPreset === preset}
+                    disabled={audioBusy}
+                    onClick={() => { void selectSoundEnhancer(preset); }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="sound-enhancer-status" role="status">
+                {SOUND_ENHANCER_DESCRIPTIONS[soundEnhancerPreset]}{" "}
+                {soundEnhancerPreset !== "off" &&
+                  (audioMonitoring ? "Processed monitor is active." : "Select it, then start audio capture to hear it.")}
+              </p>
+            </section>
+
+            <section className="settings-section">
+              <div className="settings-section-heading">
+                <span>04</span>
                 <h2>Eight track controls</h2>
               </div>
               <p className="settings-help">

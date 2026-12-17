@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createSaturationCurve,
   createAudioDrivenCCValues,
   FREQUENCY_LAYER_RANGES,
   getFrequencyLayerLevels,
@@ -7,6 +8,20 @@ import {
   parseWasapiBridgeSnapshot,
   SPECTRUM_BAND_COUNT,
 } from "./audio";
+
+describe("createSaturationCurve", () => {
+  it("creates a finite, normalized soft-clipping curve for enhancer presets", () => {
+    for (const drive of [1.12, 1.35, 1.5]) {
+      const curve = createSaturationCurve(drive);
+
+      expect(curve).toHaveLength(2_048);
+      expect(curve[0]).toBeCloseTo(-1);
+      expect(curve[curve.length - 1]).toBeCloseTo(1);
+      expect(Array.from(curve).every(Number.isFinite)).toBe(true);
+      expect(Array.from(curve).every((value, index) => index === 0 || value >= curve[index - 1])).toBe(true);
+    }
+  });
+});
 
 describe("measureAudioChannel", () => {
   it("reports silence without inventing a pitch", () => {
@@ -115,8 +130,29 @@ describe("parseWasapiBridgeSnapshot", () => {
     });
 
     expect(snapshot.inputChannels).toBe(8);
+    expect(snapshot.spectrumResolution).toBe("24-band");
     expect(snapshot.channels[7].rms).toBeCloseTo(0.07);
     expect(snapshot.channels[7].spectrum).toHaveLength(SPECTRUM_BAND_COUNT);
+  });
+
+  it("keeps older Windows bridges working when they only return low/mid/high levels", () => {
+    const snapshot = parseWasapiBridgeSnapshot({
+      inputChannels: 8,
+      channels: Array.from({ length: 8 }, () => ({
+        rms: 0.05,
+        centroidHz: 900,
+        low: 0.5,
+        mid: 0.3,
+        high: 0.2,
+      })),
+    });
+
+    expect(snapshot.spectrumResolution).toBe("3-band");
+    expect(snapshot.channels[0].spectrum).toHaveLength(SPECTRUM_BAND_COUNT);
+    expect(snapshot.channels[0].spectrum.slice(0, 5)).toEqual(Array(5).fill(0.1));
+    expect(snapshot.channels[0].spectrum.slice(5, 15)).toEqual(Array(10).fill(0.03));
+    expect(snapshot.channels[0].spectrum.slice(15)).toEqual(Array(9).fill(0.2 / 9));
+    expect(getFrequencyLayerLevels(snapshot).some((level) => level > 0)).toBe(true);
   });
 
   it("rejects incomplete or malformed Windows bridge snapshots", () => {
